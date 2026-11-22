@@ -55,6 +55,9 @@ def _run_single_account(uid: str, action: str, params: dict, auto_stop: bool = F
         "fb_open_scrcpy",
         "login",
         "fb_login",
+        "check_group_limit",
+        "check_limit",
+        "group_limit",
     ] or params.get("require_proxy", False)
 
     proxy = None
@@ -144,6 +147,13 @@ def _run_single_account(uid: str, action: str, params: dict, auto_stop: bool = F
                 console.print(f"[bold green]✅ UID {uid}: Logged In (Live)[/bold green]")
             else:
                 console.print(f"[bold yellow]⚠️ UID {uid}: Not Logged In / Checkpoint / Expired[/bold yellow]")
+            auto_stop = True
+
+        if str(action).lower().strip() in ["check_group_limit", "check_limit", "group_limit", "fb_check_limit"]:
+            if res:
+                console.print(f"[bold green]✅ UID {uid}: Group Access OK (Not Limited)[/bold green]")
+            else:
+                console.print(f"[bold yellow]⚠️ UID {uid}: Group Limited / Restricted / Identity Confirmation Required[/bold yellow]")
             auto_stop = True
 
     except Exception as e:
@@ -501,6 +511,81 @@ def run_check_login_cmd(
     console.print(table)
     console.print(f"[bold green]✅ Finished checking login status for {len(target_uids)} account(s)![/bold green]")
     console.print(f"[dim]📁 Results are saved to SQLite DB (table 'accounts'), logs/login_results.json, and logs/login_results.log[/dim]")
+
+
+@app.command("check-limit")
+def run_check_group_limit_cmd(
+    uids: Optional[List[str]] = typer.Option(None, "--uids", "-u", help="List of Facebook account UIDs to check"),
+    group_id: Optional[int] = typer.Option(None, "--group-id", "-g", help="Account group ID to fetch UIDs from DB"),
+    all_accounts: bool = typer.Option(False, "--all", "-a", help="Check all accounts in database"),
+    group_target: Optional[str] = typer.Option(None, "--group-target", "-t", help="Facebook Group ID to test against (optional)"),
+    timeout: int = typer.Option(20, "--timeout", "-w", help="Seconds to wait for page to load (default: 20s)"),
+    concurrency: int = typer.Option(2, "--concurrency", "-m", help="Concurrent workers (default: 2)"),
+    auto_stop: bool = typer.Option(True, "--auto-stop/--no-auto-stop", help="Auto stop container and release proxy after checking (default: True)"),
+):
+    """
+    Checks whether Facebook account(s) have group limits (identity confirmation / video selfie / posting block).
+    Updates DB status to 'limited' with note='Confirm identify' if restricted.
+    """
+    target_uids = []
+    if uids:
+        target_uids = _parse_uids(uids)
+    elif group_id is not None:
+        accs = AccountRepository.list_by_group(group_id)
+        target_uids = [acc.uid for acc in accs if acc.uid]
+    elif all_accounts:
+        accs = AccountRepository.list_all()
+        target_uids = [acc.uid for acc in accs if acc.uid]
+
+    if not target_uids:
+        console.print("[bold red]Please provide account UIDs using --uids, --group-id, or --all.[/bold red]")
+        return
+
+    console.print(
+        f"[bold green]🔍 Checking Facebook Group limits for {len(target_uids)} account(s) "
+        f"(target group: {group_target or 'default/groups tab'}, concurrency: {concurrency})...[/bold green]"
+    )
+    check_params = {
+        "group_id": group_target,
+        "timeout": timeout,
+    }
+
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        futures = [executor.submit(_run_single_account, uid, "check_group_limit", check_params, auto_stop) for uid in target_uids]
+        for f in futures:
+            try:
+                f.result()
+            except Exception as e:
+                console.print(f"[bold red]Worker error during check_group_limit: {e}[/bold red]")
+
+    # Print summary table
+    from rich.table import Table
+    table = Table(title="📊 Facebook Group Limit Check Results Summary", show_lines=True)
+    table.add_column("UID", style="cyan", no_wrap=True)
+    table.add_column("Status", justify="center")
+    table.add_column("Details / Diagnostic Note")
+    table.add_column("Updated At", style="dim", justify="right")
+
+    for uid in target_uids:
+        acc = AccountRepository.get_by_uid(uid)
+        if acc:
+            st = acc.status.value if hasattr(acc.status, "value") else str(acc.status)
+            if st == "live":
+                color = "green"
+            elif st == "limited":
+                color = "bright_yellow"
+            elif st in ["checkpoint", "banned"]:
+                color = "red"
+            else:
+                color = "yellow"
+            status_text = f"[{color}]{st.upper()}[/{color}]"
+            table.add_row(uid, status_text, acc.note or "", str(acc.updated_at or "")[:19])
+        else:
+            table.add_row(uid, "[dim]UNKNOWN[/dim]", "Account not saved in DB", "")
+
+    console.print(table)
+    console.print(f"[bold green]✅ Finished checking group limit for {len(target_uids)} account(s)![/bold green]")
+    console.print("[dim]📁 Results are updated directly to SQLite DB (table 'accounts')[/dim]")
 
 
 @app.command("daily-rotation")

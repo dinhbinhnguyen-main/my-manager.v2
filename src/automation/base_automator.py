@@ -544,7 +544,7 @@ class BaseAutomator:
                     logger.debug(f"Error clicking like via xpath: {e}")
         return False
 
-    def scroll_down(self, steps: int = 10):
+    def scroll_down(self, steps: int = 10, *args, **kwargs):
         """Legacy helper for swipe up."""
         self.swipe_up(scale=0.6)
         self.smart_sleep(1.5, 3.0)

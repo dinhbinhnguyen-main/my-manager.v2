@@ -512,6 +512,18 @@ ACTION_REGISTRY = {
         "single_cli": 'python main-cli.py run open-facebook --uids "61588749472767,61588749472768"',
         "script_json": '{"action": "open_facebook_scrcpy", "params": {"deeplink": "fb://feed"}}',
     },
+    "check_group_limit": {
+        "name": "check_group_limit",
+        "aliases": ["check_limit", "group_limit", "fb_check_limit"],
+        "summary": "Check group posting restrictions, action blocks, and identity confirmation requirements",
+        "description": "Opens Groups tab or target group -> Scans for identity confirmation ('Confirm identity' / video selfie) or posting action block dialogs -> Attempts to open composer -> Updates account status to 'limited' with note='Confirm identify' if restricted.",
+        "params": [
+            {"name": "group_id", "type": "str", "required": False, "default": "None", "desc": "Optional specific group ID to test posting against"},
+            {"name": "timeout", "type": "int", "required": False, "default": "15", "desc": "Seconds to wait for pages to load"}
+        ],
+        "single_cli": 'python main-cli.py check-limit --uids "61599900011122"',
+        "script_json": '{"action": "check_group_limit", "params": {}}',
+    },
 }
 
 

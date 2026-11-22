@@ -87,8 +87,8 @@ def check_and_handle_identity_confirmation(bot, account_uid: Optional[str] = Non
                 if uid:
                     from src.db.repository import AccountRepository
                     from src.core.models import AccountStatus
-                    AccountRepository.update_status(uid, AccountStatus.CHECKPOINT, note="Confirm Identify")
-                    bot.log(f"📝 Updated account UID {uid} -> status=CHECKPOINT, note='Confirm Identify'")
+                    AccountRepository.update_status(uid, AccountStatus.LIMITED, note="Confirm identify")
+                    bot.log(f"📝 Updated account UID {uid} -> status=LIMITED, note='Confirm identify'")
                 return True
 
         # 2. Fallback: scan XML dump
@@ -109,8 +109,8 @@ def check_and_handle_identity_confirmation(bot, account_uid: Optional[str] = Non
                 if uid:
                     from src.db.repository import AccountRepository
                     from src.core.models import AccountStatus
-                    AccountRepository.update_status(uid, AccountStatus.CHECKPOINT, note="Confirm Identify")
-                    bot.log(f"📝 Updated account UID {uid} -> status=CHECKPOINT, note='Confirm Identify'")
+                    AccountRepository.update_status(uid, AccountStatus.LIMITED, note="Confirm identify")
+                    bot.log(f"📝 Updated account UID {uid} -> status=LIMITED, note='Confirm identify'")
                 return True
 
     except Exception as e:

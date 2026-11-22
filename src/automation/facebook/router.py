@@ -16,6 +16,7 @@ from src.automation.facebook.actions.single_listing import FBSingleListingAction
 from src.automation.facebook.actions.scroll_feed import FBScrollFeedAction
 from src.automation.facebook.actions.reel_interactions import FBReelInteractionsAction
 from src.automation.facebook.actions.open_facebook_scrcpy import FBOpenFacebookScrcpyAction
+from src.automation.facebook.actions.check_group_limit import FBCheckGroupLimitAction
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +170,13 @@ class FBActionRouter:
                 deeplink=params.get("deeplink", "fb://feed"),
                 wait_for_close=params.get("wait_for_close", True),
                 package_name=params.get("package_name", "com.facebook.katana"),
+            )
+
+        elif action in ["check_group_limit", "check_limit", "group_limit", "fb_check_limit"]:
+            act = FBCheckGroupLimitAction(automator, account)
+            return act.execute(
+                group_id=params.get("group_id"),
+                timeout=int(params.get("timeout", 15)),
             )
 
         elif action in ["check_login", "is_logged_in"]:

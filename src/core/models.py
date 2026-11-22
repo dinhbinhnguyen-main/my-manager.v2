@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 class AccountStatus(str, Enum):
     LIVE = "live"
     CHECKPOINT = "checkpoint"
+    LIMITED = "limited"
     BANNED = "banned"
     WARMUP = "warmup"
     IDLE = "idle"

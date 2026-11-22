@@ -32,7 +32,14 @@ def list_accounts(
     table.add_column("Note", style="white")
 
     for acc in accounts:
-        status_color = "green" if acc.status == AccountStatus.LIVE else "red" if acc.status == AccountStatus.CHECKPOINT else "yellow"
+        if acc.status == AccountStatus.LIVE:
+            status_color = "green"
+        elif acc.status == AccountStatus.LIMITED:
+            status_color = "bright_yellow"
+        elif acc.status in [AccountStatus.CHECKPOINT, AccountStatus.BANNED]:
+            status_color = "red"
+        else:
+            status_color = "yellow"
         table.add_row(
             acc.uid,
             acc.username or "-",
