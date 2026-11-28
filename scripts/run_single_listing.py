@@ -3,17 +3,20 @@
 Standalone Runner Script for Single Listing by Property ID (or Random CRM Property).
 
 Usage:
-  # Using random active property from CRM server for live accounts in group 0:
-  python scripts/run_single_listing.py -r -g 0 --auto-stop
+  # 1. Super fast: Random property + today's rotation group (completely automatic):
+  python scripts/run_single_listing.py -r --auto-stop
 
-  # Random property with dry-run preview:
-  python scripts/run_single_listing.py -r -g 0 --dry-run
+  # 2. Preview today's plan with random property without running containers:
+  python scripts/run_single_listing.py -r --dry-run
 
-  # Random property filtered by transaction type (rental, sale, transfer):
-  python scripts/run_single_listing.py -r -t sale -g 0
+  # 3. Random property for Monday's rotation group:
+  python scripts/run_single_listing.py -r -d monday --dry-run
 
-  # Using explicit Property ID:
-  python scripts/run_single_listing.py -p 1234 -g 0 -c 3 -m 2 --auto-stop
+  # 4. Run for ALL live accounts in group 0 (instead of today's partition):
+  python scripts/run_single_listing.py -r --all-group --dry-run
+
+  # 5. Using explicit Property ID:
+  python scripts/run_single_listing.py -p 1234 -c 3 -m 2 --auto-stop
 """
 
 import sys
@@ -34,6 +37,11 @@ from src.core.logger import setup_logging
 from src.db.database import init_db
 from src.db.repository import AccountRepository
 from src.services.v1_bridge import V1DatabaseBridge
+from src.automation.daily_rotation import (
+    parse_target_weekday,
+    partition_accounts_by_weekday,
+    WEEKDAY_LABELS,
+)
 from src.cli.run_cmd import _run_single_account, _parse_uids
 
 setup_logging()
@@ -49,7 +57,9 @@ def main(
     random_product: bool = typer.Option(False, "--random-product", "-r", help="Pick a random active property from CRM server"),
     transaction_type: str = typer.Option("rental", "--transaction-type", "-t", help="Transaction type for random property (rental, sale, transfer. Default: rental)"),
     uids: Optional[List[str]] = typer.Option(None, "--uids", "-u", help="Comma-separated or repeated Facebook account UIDs"),
-    group_id: Optional[int] = typer.Option(None, "--group-id", "-g", help="Account group_id in database to fetch live accounts"),
+    group_id: int = typer.Option(0, "--group-id", "-g", help="Account group_id in database (default: 0)"),
+    day: Optional[str] = typer.Option(None, "--day", "-d", help="Target weekday for rotation group (e.g., 'monday', '2', 'today'). Default: today"),
+    all_group: bool = typer.Option(False, "--all-group", help="Run for ALL accounts in group_id instead of today's partition"),
     group_count: int = typer.Option(3, "--group-count", "-c", help="Number of Facebook groups to post per account"),
     concurrency: int = typer.Option(2, "--concurrency", "-m", help="Concurrent worker containers"),
     use_ai: bool = typer.Option(True, "--use-ai/--no-ai", help="Enable Gemini AI content rewriting"),
@@ -87,7 +97,7 @@ def main(
 
     target_live_uids: List[str] = []
 
-    # 1. Resolve accounts via explicit UIDs or via group_id
+    # 1. Resolve accounts: explicit UIDs, all group accounts, or automatically today's rotation partition
     if uids:
         raw_uids = _parse_uids(uids)
         console.print(f"[cyan]Resolving {len(raw_uids)} input UID(s) from database (filtering for status = 'live')...[/cyan]")
@@ -101,13 +111,20 @@ def main(
                 target_live_uids.append(uid)
             else:
                 console.print(f"[dim yellow]⚠️ UID {uid} has status '{status_val}' (not 'live'). Skipping...[/dim yellow]")
-    elif group_id is not None:
-        console.print(f"[cyan]Fetching live accounts from group_id = {group_id}...[/cyan]")
+    elif all_group:
+        console.print(f"[cyan]Fetching ALL live accounts from group_id = {group_id}...[/cyan]")
         accounts = AccountRepository.list_by_group(group_id=group_id, status="live")
         target_live_uids = [acc.uid for acc in accounts if acc.uid]
     else:
-        console.print("[bold red]❌ Error: You must specify either --uids (-u) or --group-id (-g)![/bold red]")
-        raise typer.Exit(code=1)
+        # Default: Automatically pick today's rotation group (or specified via --day)
+        day_idx = parse_target_weekday(day)
+        vi_label, en_label = WEEKDAY_LABELS.get(day_idx, ("Unknown", "Unknown"))
+        day_name = f"{en_label} ({vi_label})"
+        console.print(f"[bold cyan]📅 Automatically selecting rotation accounts for {day_name} (group_id = {group_id})...[/bold cyan]")
+        buckets = partition_accounts_by_weekday(group_id=group_id, status_filter="live")
+        target_accs = buckets.get(day_idx, [])
+        target_live_uids = [acc.uid for acc in target_accs if acc.uid]
+        console.print(f"[green]✔ Selected {len(target_live_uids)} live account(s) assigned to {day_name}.[/green]")
 
     if not target_live_uids:
         console.print("[bold red]❌ No eligible 'live' accounts found to execute. Exiting.[/bold red]")
