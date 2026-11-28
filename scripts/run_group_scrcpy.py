@@ -334,11 +334,18 @@ def main(
         "--dry-run",
         help="Preview account partition, target group, and available proxies without running containers",
     ),
+    list_uids: bool = typer.Option(
+        False,
+        "--list-uids",
+        "-l",
+        help="Print list of account UIDs partitioned by weekday and exit",
+    ),
 ):
     """
     Launch Redroid containers & Scrcpy by account group with dynamic proxy concurrency.
     """
     # 1. Parse target weekday and partition accounts
+    raw_day_specified = day is not None and str(day).strip() != ""
     day_idx = parse_target_weekday(day)
     vi_label, en_label = WEEKDAY_LABELS.get(day_idx, ("Unknown", "Unknown"))
     day_name = f"{en_label} ({vi_label})"
@@ -346,6 +353,68 @@ def main(
     console.print(f"[bold cyan]🔍 Partitioning accounts (group_id = {group_id}, status = '{status}')...[/bold cyan]")
     buckets = partition_accounts_by_weekday(group_id=group_id, status_filter=status)
     group_accounts = buckets.get(day_idx, [])
+
+    # If --list-uids is requested, print the account list by day and exit immediately
+    if list_uids:
+        if raw_day_specified:
+            # Print UIDs specifically for the specified weekday
+            console.print(f"\n[bold green]📅 Account Roster for {day_name} (Total: {len(group_accounts)} accounts):[/bold green]")
+            table = Table(title=f"UID List: {day_name}", show_lines=True)
+            table.add_column("#", justify="center", style="dim", width=4)
+            table.add_column("UID", style="bold cyan", width=18)
+            table.add_column("Account Name", style="white")
+            table.add_column("Status", style="green", width=12)
+
+            for idx, acc in enumerate(group_accounts, 1):
+                st = acc.status.value if hasattr(acc.status, "value") else str(acc.status)
+                table.add_row(str(idx), acc.uid, acc.username or "N/A", st)
+            console.print(table)
+
+            if group_accounts:
+                uids_csv = ",".join(a.uid for a in group_accounts)
+                console.print(f"\n[bold white]Comma-separated UIDs ({len(group_accounts)}):[/bold white]\n[cyan]{uids_csv}[/cyan]")
+        else:
+            # Print full 7-day schedule breakdown
+            total_all = sum(len(b) for b in buckets.values())
+            console.print(f"\n[bold green]📅 7-Day Account Schedule Overview (Total: {total_all} accounts, Group ID: {group_id}):[/bold green]")
+
+            overview_table = Table(title="🗓️ 7-Day Distribution Overview", show_lines=True)
+            overview_table.add_column("Day Index", justify="center", style="dim", width=10)
+            overview_table.add_column("Weekday", style="bold cyan", width=20)
+            overview_table.add_column("Count", justify="right", style="bold green", width=10)
+            overview_table.add_column("Sample UIDs (First 3)", style="white")
+
+            for d in range(7):
+                vi, en = WEEKDAY_LABELS[d]
+                d_accs = buckets.get(d, [])
+                sample = ", ".join(a.uid for a in d_accs[:3])
+                if len(d_accs) > 3:
+                    sample += f" (+{len(d_accs) - 3} more)"
+                overview_table.add_row(f"Day {d}", f"{en} ({vi})", f"{len(d_accs)}", sample)
+            console.print(overview_table)
+
+            # Detailed table and comma-separated string for each day
+            for d in range(7):
+                vi, en = WEEKDAY_LABELS[d]
+                d_name = f"{en} ({vi})"
+                d_accs = buckets.get(d, [])
+
+                console.print(f"\n[bold cyan]━━━━━━━━━━━━━ {d_name} (Total: {len(d_accs)}) ━━━━━━━━━━━━━[/bold cyan]")
+                day_table = Table(show_lines=True)
+                day_table.add_column("#", justify="center", style="dim", width=4)
+                day_table.add_column("UID", style="bold cyan", width=18)
+                day_table.add_column("Account Name", style="white")
+                day_table.add_column("Status", style="green", width=12)
+
+                for idx, acc in enumerate(d_accs, 1):
+                    st = acc.status.value if hasattr(acc.status, "value") else str(acc.status)
+                    day_table.add_row(str(idx), acc.uid, acc.username or "N/A", st)
+                console.print(day_table)
+
+                if d_accs:
+                    uids_csv = ",".join(a.uid for a in d_accs)
+                    console.print(f"[bold dim]Comma-separated UIDs ({d_name}):[/bold dim]\n[cyan]{uids_csv}[/cyan]")
+        return
 
     # 2. Check currently available proxies
     available_proxies = get_available_proxies()
