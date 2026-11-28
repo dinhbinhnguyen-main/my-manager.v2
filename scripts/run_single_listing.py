@@ -35,7 +35,9 @@ from rich.table import Table
 
 from src.core.logger import setup_logging
 from src.db.database import init_db
-from src.db.repository import AccountRepository
+from src.db.repository import AccountRepository, ProxyRepository
+from src.core.models import ProxyStatus
+from src.core.constants import MAX_CONCURRENT_REDROID_CONTAINERS
 from src.services.v1_bridge import V1DatabaseBridge
 from src.automation.daily_rotation import (
     parse_target_weekday,
@@ -61,9 +63,10 @@ def main(
     day: Optional[str] = typer.Option(None, "--day", "-d", help="Target weekday for rotation group (e.g., 'monday', '2', 'today'). Default: today"),
     all_group: bool = typer.Option(False, "--all-group", help="Run for ALL accounts in group_id instead of today's partition"),
     group_count: int = typer.Option(3, "--group-count", "-c", help="Number of Facebook groups to post per account"),
-    concurrency: int = typer.Option(2, "--concurrency", "-m", help="Concurrent worker containers"),
+    concurrency: Optional[int] = typer.Option(None, "--concurrency", "-m", help="Concurrent worker containers (default: auto-detected from available proxies)"),
     use_ai: bool = typer.Option(True, "--use-ai/--no-ai", help="Enable Gemini AI content rewriting"),
-    auto_stop: bool = typer.Option(False, "--auto-stop", help="Automatically stop container and release proxy upon completion"),
+    auto_stop: bool = typer.Option(True, "--auto-stop/--no-auto-stop", help="Automatically stop container and release proxy upon completion (default: True)"),
+    require_proxy: bool = typer.Option(True, "--require-proxy/--no-proxy", help="Strictly require proxy to prevent running on direct host network (default: True)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview plan and target property without running containers"),
 ):
     """Executes single_listing action with specific or random property ID for live accounts."""
@@ -122,13 +125,44 @@ def main(
         console.print("[bold red]❌ No eligible 'live' accounts found to execute. Exiting.[/bold red]")
         raise typer.Exit(code=1)
 
-    # 2. Display summary table
+    # 2. Check and clean up proxy pool
+    ProxyRepository.release_stale_proxies()
+    available_proxies = [
+        p for p in ProxyRepository.list_all()
+        if (p.status.value if hasattr(p.status, "value") else str(p.status)).lower() == "available"
+        and not p.assigned_account_uid
+    ]
+    avail_proxy_count = len(available_proxies)
+
+    # 3. Determine safe concurrency based on available proxies
+    if require_proxy:
+        if avail_proxy_count == 0 and not dry_run:
+            console.print(
+                "[bold red]❌ Error: No available proxies found in database pool!\n"
+                "   Cannot safely proceed because require_proxy=True (running without proxy risks Facebook checkpoints).\n"
+                "   Tips: Check proxies using: python main-cli.py proxy list\n"
+                "         Or force run without proxy using: --no-proxy[/bold red]"
+            )
+            raise typer.Exit(code=1)
+
+        if concurrency is not None and concurrency > 0:
+            effective_concurrency = min(concurrency, avail_proxy_count) if avail_proxy_count > 0 else concurrency
+        else:
+            effective_concurrency = max(1, avail_proxy_count)
+    else:
+        effective_concurrency = concurrency or 2
+
+    if effective_concurrency > MAX_CONCURRENT_REDROID_CONTAINERS:
+        effective_concurrency = MAX_CONCURRENT_REDROID_CONTAINERS
+
+    # 4. Display summary table
     plan_title = f"Single Listing Plan (Property ID: {property_id})" if not is_random_mode else "Single Listing Plan (🎲 Random Property per Account)"
     table = Table(title=plan_title)
     table.add_column("Property Mode", style="cyan")
     table.add_column("Type", style="magenta")
     table.add_column("Groups/Acc", style="yellow")
     table.add_column("Live Accounts Count", style="green")
+    table.add_column("Available Proxies", style="bold green")
     table.add_column("Concurrency", style="blue")
     table.add_column("Auto-Stop", style="red")
 
@@ -137,7 +171,8 @@ def main(
         str(prop.get("transaction_type") if prop else transaction_type),
         str(group_count),
         str(len(target_live_uids)),
-        str(concurrency),
+        f"{avail_proxy_count} proxy URL(s)",
+        f"{effective_concurrency} worker(s)",
         str(auto_stop),
     )
     console.print(table)
@@ -165,9 +200,12 @@ def main(
         console.print("[bold yellow]🔍 [DRY RUN] Preview complete. No containers or automation steps were executed.[/bold yellow]")
         return
 
-    # 3. Execute in parallel using ThreadPoolExecutor
-    console.print(f"[bold green]🚀 Launching Single Listing across {len(target_live_uids)} live account(s)...[/bold green]")
-    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+    # 5. Execute in parallel using ThreadPoolExecutor
+    console.print(
+        f"[bold green]🚀 Launching Single Listing across {len(target_live_uids)} live account(s) "
+        f"with Concurrency = {effective_concurrency} (bound to {avail_proxy_count} available proxy URL(s))...[/bold green]"
+    )
+    with ThreadPoolExecutor(max_workers=effective_concurrency) as executor:
         futures = []
         for uid in target_live_uids:
             acc_params = {
@@ -176,6 +214,7 @@ def main(
                 "use_ai": use_ai,
                 "use_v1_product": True,
                 "property_id": property_id if not is_random_mode else None,
+                "require_proxy": require_proxy,
             }
             futures.append(executor.submit(_run_single_account, uid, "single_listing", acc_params, auto_stop))
         results = [f.result() for f in futures]
