@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """
-Khởi động Redroid Container và Scrcpy theo nhóm tài khoản (Daily Rotation Groups).
+Launch Redroid Containers and Scrcpy by Account Rotation Group.
 
-Quy trình hoạt động:
-1. Phân bổ tài khoản thành 7 nhóm cố định tương ứng 7 ngày trong tuần (Thứ 2 -> Chủ Nhật).
-2. Xác định nhóm cần chạy (mặc định: nhóm của ngày hôm nay, hoặc chỉ định qua --day).
-3. Concurrency được tính toán tự động dựa trên số lượng proxy có status = 'available' trong DB.
-4. Mỗi worker:
-   - Thuê (acquire) 1 proxy available.
-   - Khởi động Redroid container gắn với proxy đó.
-   - Tự động mở cửa sổ Scrcpy (và ứng dụng Facebook).
-   - Chờ người dùng đóng cửa sổ Scrcpy.
-   - Khi Scrcpy đóng: Tự động dừng container, giải phóng proxy về 'available',
-     và chuyển sang tài khoản tiếp theo trong hàng đợi.
+Workflow:
+1. Partitions database accounts into 7 deterministic groups corresponding to the 7 weekdays (Monday -> Sunday).
+2. Determines target day's group (default: today's weekday, or specified via --day).
+3. Concurrency dynamically adapts to the count of proxies with status = 'available' in the database.
+4. Each worker thread:
+   - Leases (acquires) an available proxy.
+   - Starts or creates the Redroid container bound to that proxy.
+   - Launches Scrcpy GUI window (and optionally opens the Facebook app).
+   - Monitors and waits for user to close the Scrcpy window.
+   - Upon closure: Automatically stops the container, releases the proxy back to 'available',
+     and immediately starts the next account in the queue.
 
-Sử dụng:
+Usage:
   python scripts/run_group_scrcpy.py --dry-run
+  python scripts/run_group_scrcpy.py --day monday
   python scripts/run_group_scrcpy.py --day 2
-  python scripts/run_group_scrcpy.py --day today
-  python scripts/run_group_scrcpy.py --group-id 0 --day 6
+  python scripts/run_group_scrcpy.py --day today --max-concurrency 2
 """
 
 import os
@@ -30,9 +30,8 @@ import logging
 import threading
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from concurrent.futures import ThreadPoolExecutor
 
-# Đưa thư mục gốc dự án vào sys.path
+# Add project root directory to sys.path
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
@@ -40,6 +39,16 @@ import typer
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
+from rich.progress import (
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    BarColumn,
+    TaskProgressColumn,
+    MofNCompleteColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
 
 from src.core.logger import setup_logging
 from src.core.constants import MAX_CONCURRENT_REDROID_CONTAINERS
@@ -66,16 +75,17 @@ init_db()
 logger = logging.getLogger(__name__)
 console = Console()
 
-app = typer.Typer(help="Khởi động Redroid container & Scrcpy theo nhóm với concurrency dựa trên Proxy available")
+app = typer.Typer(help="Launch Redroid containers & Scrcpy by group with dynamic proxy concurrency")
 
-# Biến toàn cục quản lý dừng tiến trình khi nhận Ctrl+C
+# Global stop event and state tracker for graceful shutdown
 stop_event = threading.Event()
 active_workers_lock = threading.Lock()
 active_instances: Dict[str, Dict[str, Any]] = {}
 
 
 def handle_sigint(sig, frame):
-    console.print("\n[bold red]🛑 Nhận tín hiệu ngắt (Ctrl+C). Đang dừng các tác vụ và giải phóng tài nguyên...[/bold red]")
+    """Graceful interrupt handler to clean up open Scrcpy windows, containers, and proxy leases."""
+    console.print("\n[bold red]🛑 Interrupt signal (Ctrl+C) received. Stopping active instances and releasing resources...[/bold red]")
     stop_event.set()
     with active_workers_lock:
         for uid, info in list(active_instances.items()):
@@ -106,12 +116,12 @@ signal.signal(signal.SIGINT, handle_sigint)
 
 
 def get_available_proxies() -> List[Proxy]:
-    """Lấy danh sách các proxy có status = 'available' và chưa bị gán."""
+    """Retrieves proxies from database that are currently unassigned and marked 'available'."""
     all_proxies = ProxyRepository.list_all()
-    available = []
+    available: List[Proxy] = []
     for p in all_proxies:
         st = p.status.value if hasattr(p.status, "value") else str(p.status)
-        if st.lower() == "available" and (not p.assigned_account_uid):
+        if st.lower() == "available" and not p.assigned_account_uid:
             available.append(p)
     return available
 
@@ -119,25 +129,33 @@ def get_available_proxies() -> List[Proxy]:
 def run_account_scrcpy_session(
     acc: Account,
     day_name: str,
+    worker_id: int,
+    progress: Progress,
+    worker_task_id: int,
     open_fb: bool = True,
     redroid_mgr: Optional[RedroidManager] = None,
     scrcpy_mgr: Optional[ScrcpyManager] = None,
 ) -> bool:
     """
-    Vòng đời 1 phiên của tài khoản:
-    1. Thuê proxy available từ DB
-    2. Khởi động container Redroid và nạp proxy
-    3. Mở Scrcpy và Facebook App
-    4. Giữ cửa sổ Scrcpy chờ người dùng thao tác
-    5. Khi Scrcpy đóng: Dừng container, giải phóng proxy
+    Executes a single account lifecycle:
+    1. Acquires an available proxy lease from database.
+    2. Starts/Provisions the Redroid container and configures Android proxy.
+    3. Launches Scrcpy GUI window and optionally opens Facebook app.
+    4. Blocks until user closes Scrcpy window.
+    5. Clean up: Stops container and releases proxy back to 'available'.
     """
     uid = acc.uid
+    account_name = acc.username or "No Name"
     if not redroid_mgr:
         redroid_mgr = RedroidManager()
     if not scrcpy_mgr:
         scrcpy_mgr = ScrcpyManager()
 
-    console.print(f"\n[bold cyan]━━━━━━━━━━━━━ [BẮT ĐẦU] UID: {uid} ({acc.username or 'No Name'}) ━━━━━━━━━━━━━[/bold cyan]")
+    progress.console.print(f"\n[bold cyan]━━━━━━━━━━━━━ [START] UID: {uid} ({account_name}) [Worker #{worker_id}] ━━━━━━━━━━━━━[/bold cyan]")
+    progress.update(
+        worker_task_id,
+        description=f"[yellow]Worker #{worker_id}: Acquiring proxy for UID {uid}...[/yellow]",
+    )
 
     proxy: Optional[Proxy] = None
     redroid_inst = None
@@ -147,8 +165,7 @@ def run_account_scrcpy_session(
         if stop_event.is_set():
             return False
 
-        # 1. Thuê proxy available
-        console.print(f"[yellow]⏳ UID {uid}: Đang lấy proxy 'available' từ pool...[/yellow]")
+        # 1. Acquire available proxy
         max_proxy_wait = 60
         wait_start = time.time()
         while time.time() - wait_start < max_proxy_wait:
@@ -160,12 +177,12 @@ def run_account_scrcpy_session(
             time.sleep(2.0)
 
         if not proxy:
-            console.print(f"[bold red]❌ UID {uid}: Không thể lấy proxy available sau {max_proxy_wait}s. Bỏ qua tài khoản này.[/bold red]")
+            progress.console.print(f"[bold red]❌ UID {uid}: Failed to acquire available proxy after {max_proxy_wait}s. Skipping.[/bold red]")
             return False
 
-        console.print(f"[green]✔ UID {uid}: Đã gán Proxy #{proxy.id} ({proxy.name or proxy.url[:40]}...)[/green]")
+        proxy_label = proxy.name or (proxy.url[:40] + "..." if len(proxy.url) > 40 else proxy.url)
+        progress.console.print(f"[green]✔ UID {uid}: Leased Proxy #{proxy.id} ({proxy_label})[/green]")
 
-        # Đăng ký thông tin vào active_instances để giải phóng nếu dính Ctrl+C
         with active_workers_lock:
             active_instances[uid] = {
                 "proxy_id": proxy.id,
@@ -176,22 +193,26 @@ def run_account_scrcpy_session(
         if stop_event.is_set():
             return False
 
-        # 2. Khởi tạo / Khởi động Redroid Container
+        # 2. Start or Provision Redroid Container
+        progress.update(
+            worker_task_id,
+            description=f"[cyan]Worker #{worker_id}: Booting container for UID {uid}...[/cyan]",
+        )
         redroid_inst = RedroidRepository.get_by_account_uid(uid)
         if not redroid_inst:
-            console.print(f"[cyan]📦 UID {uid}: Chưa có container. Đang tự động tạo mới Redroid container...[/cyan]")
+            progress.console.print(f"[cyan]📦 UID {uid}: Container not found. Auto-provisioning new Redroid container...[/cyan]")
             redroid_inst = redroid_mgr.create_instance(account_uid=uid, proxy_url=proxy.url, use_proxy=True)
             AccountRepository.bind_container(uid, redroid_inst.container_id, redroid_inst.device_profile_id or "")
         else:
             live_status = redroid_mgr.get_live_docker_status(redroid_inst.container_name)
             if live_status == "running":
-                console.print(f"[cyan]📦 Container '{redroid_inst.container_name}' đang chạy. Đang áp dụng proxy...[/cyan]")
+                progress.console.print(f"[cyan]📦 Container '{redroid_inst.container_name}' already running. Reapplying proxy...[/cyan]")
                 ContainerProxyConfigurator.configure_proxy_for_container(redroid_inst.container_name, proxy.url)
             elif live_status == "stopped":
-                console.print(f"[cyan]📦 Container '{redroid_inst.container_name}' đang dừng. Đang khởi động lại...[/cyan]")
+                progress.console.print(f"[cyan]📦 Container '{redroid_inst.container_name}' stopped. Starting container...[/cyan]")
                 redroid_mgr.start_instance(redroid_inst.container_name, proxy_url=proxy.url, use_proxy=True)
-            else:  # not_found
-                console.print(f"[yellow]📦 Container '{redroid_inst.container_name}' không tồn tại trong Docker. Đang tạo mới...[/yellow]")
+            else:  # not_found in Docker
+                progress.console.print(f"[yellow]📦 Container '{redroid_inst.container_name}' missing from Docker. Recreating...[/yellow]")
                 redroid_inst = redroid_mgr.create_instance(account_uid=uid, proxy_url=proxy.url, use_proxy=True)
                 AccountRepository.bind_container(uid, redroid_inst.container_id, redroid_inst.device_profile_id or "")
 
@@ -199,65 +220,82 @@ def run_account_scrcpy_session(
             active_instances[uid]["container_name"] = redroid_inst.container_name
             active_instances[uid]["adb_port"] = redroid_inst.adb_port
 
-        # 3. Kết nối ADB và mở Facebook App nếu được yêu cầu
         adb_port = redroid_inst.adb_port
-        console.print(f"[green]✔ Container đã sẵn sàng tại ADB Port {adb_port}.[/green]")
+        progress.console.print(f"[green]✔ Container ready on ADB port {adb_port}.[/green]")
 
+        # 3. Launch Facebook App if requested
         if open_fb and not stop_event.is_set():
-            console.print(f"[dim cyan]🚀 Đang khởi chạy ứng dụng Facebook trên port {adb_port}...[/dim cyan]")
+            progress.update(
+                worker_task_id,
+                description=f"[cyan]Worker #{worker_id}: Launching Facebook app for UID {uid}...[/cyan]",
+            )
+            progress.console.print(f"[dim cyan]🚀 Launching Facebook app on port {adb_port}...[/dim cyan]")
             try:
                 automator = BaseAutomator(adb_port=adb_port)
                 if automator.initialize():
                     automator.open_facebook_app(deeplink="fb://feed", max_attempts=3)
                     automator.close()
             except Exception as e:
-                console.print(f"[dim yellow]Lưu ý khi mở Facebook: {e}[/dim yellow]")
+                progress.console.print(f"[dim yellow]Notice during Facebook app launch: {e}[/dim yellow]")
 
         if stop_event.is_set():
             return False
 
-        # 4. Mở cửa sổ Scrcpy
-        title = f"Redroid [{uid}] {acc.username or ''} (Port {adb_port}) - {day_name}"
-        console.print(f"[bold green]🖥️ Đang mở cửa sổ Scrcpy cho UID {uid} ('{title}')...[/bold green]")
+        # 4. Launch Scrcpy GUI Window
+        title = f"Redroid [{uid}] {account_name} (Port {adb_port}) - {day_name}"
+        progress.console.print(f"[bold green]🖥️ Opening Scrcpy window for UID {uid} ('{title}')...[/bold green]")
         proc = scrcpy_mgr.open_scrcpy_process(adb_port, window_title=title, force_reopen=True)
 
         if not proc and not scrcpy_mgr.get_running_scrcpy_pids().get(adb_port):
-            console.print(f"[bold red]❌ Không thể khởi chạy Scrcpy cho port {adb_port}![/bold red]")
+            progress.console.print(f"[bold red]❌ Failed to start Scrcpy for port {adb_port}![/bold red]")
             return False
 
-        # 5. Chờ người dùng đóng cửa sổ Scrcpy
-        console.print(
-            f"[bold yellow]👉 Cửa sổ Scrcpy đang mở cho UID {uid}.\n"
-            f"   (Hãy thao tác trên màn hình. Khi bạn ĐÓNG cửa sổ Scrcpy, "
-            f"hệ thống sẽ tự giải phóng proxy & khởi động tài khoản tiếp theo!)[/bold yellow]"
+        # 5. Monitor and wait for user to close Scrcpy window
+        progress.update(
+            worker_task_id,
+            description=f"[bold green]Worker #{worker_id}: Active on UID {uid} (Port {adb_port} - Scrcpy open)[/bold green]",
+        )
+        progress.console.print(
+            f"[bold yellow]👉 Scrcpy window active for UID {uid}.\n"
+            f"   (Perform your actions on screen. When you CLOSE the Scrcpy window, "
+            f"the container will stop, proxy will release, and next UID will start!)[/bold yellow]"
         )
         scrcpy_mgr.wait_for_scrcpy_close(adb_port, proc=proc)
-        console.print(f"[bold green]✔ Đã đóng cửa sổ Scrcpy của UID {uid}.[/bold green]")
+        progress.console.print(f"[bold green]✔ Scrcpy window closed for UID {uid}.[/bold green]")
         return True
 
     except Exception as e:
-        console.print(f"[bold red]❌ Lỗi trong phiên làm việc của UID {uid}: {e}[/bold red]")
-        logger.exception(f"Lỗi khi chạy scrcpy session UID {uid}")
+        progress.console.print(f"[bold red]❌ Error during session for UID {uid}: {e}[/bold red]")
+        logger.exception(f"Error executing Scrcpy session for UID {uid}")
         return False
 
     finally:
-        # 6. Dọn dẹp tài nguyên: Dừng container & giải phóng proxy
+        # 6. Resource cleanup: Stop container & release proxy lease
+        progress.update(
+            worker_task_id,
+            description=f"[yellow]Worker #{worker_id}: Stopping container & releasing proxy...[/yellow]",
+        )
         if redroid_inst:
-            console.print(f"[yellow]⏹ Đang dừng container '{redroid_inst.container_name}' để giải phóng tài nguyên...[/yellow]")
+            progress.console.print(f"[yellow]⏹ Stopping container '{redroid_inst.container_name}' to free host resources...[/yellow]")
             try:
                 redroid_mgr.stop_instance(redroid_inst.container_name)
             except Exception as se:
-                logger.warning(f"Lỗi khi dừng container: {se}")
+                logger.warning(f"Error stopping container: {se}")
 
         if proxy and proxy.id:
-            console.print(f"[dim green]🔄 Đang giải phóng Proxy #{proxy.id} về trạng thái 'available'...[/dim green]")
+            progress.console.print(f"[dim green]🔄 Releasing Proxy #{proxy.id} back to 'available' pool...[/dim green]")
             try:
                 ProxyRepository.release_proxy_by_id(proxy.id)
             except Exception as pe:
-                logger.warning(f"Lỗi khi giải phóng proxy: {pe}")
+                logger.warning(f"Error releasing proxy lease: {pe}")
 
         with active_workers_lock:
             active_instances.pop(uid, None)
+
+        progress.update(
+            worker_task_id,
+            description=f"[dim]Worker #{worker_id}: Idle (Waiting for next account)[/dim]",
+        )
 
 
 @app.command()
@@ -266,157 +304,197 @@ def main(
         None,
         "--day",
         "-d",
-        help="Thứ cần chạy (2, 3, 4, 5, 6, 7, cn hoặc 'today'). Mặc định: ngày hôm nay",
+        help="Target weekday (e.g., 'monday', 'tuesday', '2', '3', ..., 'cn', 'today'). Default: current day",
     ),
     group_id: int = typer.Option(
         0,
         "--group-id",
         "-g",
-        help="Account group_id trong CSDL (mặc định: 0)",
+        help="Account group_id in database (default: 0)",
     ),
     status: str = typer.Option(
         "live",
         "--status",
         "-s",
-        help="Lọc trạng thái nick (live, idle, all. Mặc định: live)",
+        help="Filter account status (live, idle, all. Default: live)",
     ),
     max_concurrency: Optional[int] = typer.Option(
         None,
         "--max-concurrency",
         "-m",
-        help="Giới hạn tối đa concurrency (nếu không đặt, sẽ bằng số lượng Proxy available)",
+        help="Upper limit for concurrency (defaults to count of available proxies)",
     ),
     open_app: bool = typer.Option(
         True,
         "--open-app/--no-app",
-        help="Tự động mở Facebook app khi khởi động container (Mặc định: True)",
+        help="Automatically launch Facebook app upon container boot (Default: True)",
     ),
     dry_run: bool = typer.Option(
         False,
         "--dry-run",
-        help="Xem trước danh sách tài khoản theo nhóm và số lượng proxy khả dụng",
+        help="Preview account partition, target group, and available proxies without running containers",
     ),
 ):
     """
-    Khởi động Redroid container & Scrcpy theo nhóm với concurrency dựa trên Proxy available.
+    Launch Redroid containers & Scrcpy by account group with dynamic proxy concurrency.
     """
-    # 1. Xác định thứ và phân bổ tài khoản
+    # 1. Parse target weekday and partition accounts
     day_idx = parse_target_weekday(day)
-    day_vi, day_en = WEEKDAY_LABELS.get(day_idx, ("Không xác định", "Unknown"))
-    day_name = f"{day_vi} ({day_en})"
+    vi_label, en_label = WEEKDAY_LABELS.get(day_idx, ("Unknown", "Unknown"))
+    day_name = f"{en_label} ({vi_label})"
 
-    console.print(f"[bold cyan]🔍 Đang phân bổ tài khoản nhóm (group_id = {group_id}, status = '{status}')...[/bold cyan]")
+    console.print(f"[bold cyan]🔍 Partitioning accounts (group_id = {group_id}, status = '{status}')...[/bold cyan]")
     buckets = partition_accounts_by_weekday(group_id=group_id, status_filter=status)
     group_accounts = buckets.get(day_idx, [])
 
-    # 2. Kiểm tra proxy có status = 'available'
+    # 2. Check currently available proxies
     available_proxies = get_available_proxies()
     avail_count = len(available_proxies)
 
-    # 3. Tính toán concurrency
+    # 3. Compute concurrency based on available proxies
     if max_concurrency and max_concurrency > 0:
         concurrency = min(avail_count, max_concurrency)
     else:
         concurrency = avail_count
 
-    # Giới hạn an toàn theo môi trường phần cứng nếu concurrency quá lớn
+    # Enforce safe container limit to prevent host system exhaustion
     if concurrency > MAX_CONCURRENT_REDROID_CONTAINERS:
         console.print(
-            f"[yellow]⚠️ Số proxy available ({concurrency}) vượt mức container an toàn ({MAX_CONCURRENT_REDROID_CONTAINERS}). "
-            f"Tự động điều chỉnh concurrency về {MAX_CONCURRENT_REDROID_CONTAINERS}.[/yellow]"
+            f"[yellow]⚠️ Available proxies ({concurrency}) exceed safe hardware container limit ({MAX_CONCURRENT_REDROID_CONTAINERS}). "
+            f"Capping concurrency at {MAX_CONCURRENT_REDROID_CONTAINERS}.[/yellow]"
         )
         concurrency = MAX_CONCURRENT_REDROID_CONTAINERS
 
-    # 4. Hiển thị bảng tóm tắt
-    table = Table(title=f"📋 Kế Hoạch Chạy Nhóm: {day_name} (Group ID: {group_id})", show_lines=True)
-    table.add_column("Chỉ Số", style="bold cyan")
-    table.add_column("Giá Trị", style="white")
+    # 4. Display Plan Summary Table
+    summary_table = Table(title=f"📋 Execution Plan: {day_name} (Group ID: {group_id})", show_lines=True)
+    summary_table.add_column("Parameter", style="bold cyan")
+    summary_table.add_column("Value", style="white")
 
-    table.add_row("Thứ chỉ định", f"[bold green]{day_name}[/bold green]")
-    table.add_row("Tổng số tài khoản trong nhóm này", f"[bold yellow]{len(group_accounts)}[/bold yellow] nick")
-    table.add_row("Số lượng Proxy Available", f"[bold green]{avail_count}[/bold green] proxy")
-    table.add_row("Concurrency thực tế", f"[bold magenta]{concurrency}[/bold magenta] luồng song song")
-    table.add_row("Tự động mở FB App", "Bật" if open_app else "Tắt")
-    console.print(table)
+    summary_table.add_row("Target Weekday", f"[bold green]{day_name}[/bold green]")
+    summary_table.add_row("Total Accounts in Group", f"[bold yellow]{len(group_accounts)}[/bold yellow] accounts")
+    summary_table.add_row("Available Proxies Count", f"[bold green]{avail_count}[/bold green] proxy URL(s)")
+    summary_table.add_row("Effective Concurrency", f"[bold magenta]{concurrency}[/bold magenta] parallel worker(s)")
+    summary_table.add_row("Auto-Launch Facebook App", "Enabled" if open_app else "Disabled")
+    console.print(summary_table)
 
     if dry_run:
-        console.print("\n[bold yellow]🔍 [DRY RUN] Danh sách tài khoản thuộc nhóm:[/bold yellow]")
-        acc_table = Table(show_lines=True)
-        acc_table.add_column("STT", justify="center")
-        acc_table.add_column("UID", style="cyan")
-        acc_table.add_column("Tên Tài Khoản", style="white")
-        acc_table.add_column("Trạng Thái", style="green")
+        console.print(f"\n[bold yellow]🔍 [DRY RUN] Accounts assigned to {day_name}:[/bold yellow]")
+        roster_table = Table(show_lines=True)
+        roster_table.add_column("#", justify="center", style="dim")
+        roster_table.add_column("UID", style="cyan")
+        roster_table.add_column("Account Name", style="white")
+        roster_table.add_column("Status", style="green")
 
         for idx, acc in enumerate(group_accounts, 1):
-            acc_table.add_row(str(idx), acc.uid, acc.username or "N/A", str(acc.status))
-        console.print(acc_table)
+            status_str = acc.status.value if hasattr(acc.status, "value") else str(acc.status)
+            roster_table.add_row(str(idx), acc.uid, acc.username or "N/A", status_str)
+        console.print(roster_table)
 
-        console.print("\n[bold green]Danh sách Proxy Available hiện tại:[/bold green]")
-        for p in available_proxies:
-            console.print(f"  • ID #{p.id} | Name: {p.name or 'N/A'} | URL: {p.url[:45]}...")
+        console.print("\n[bold green]Available Proxies in Pool:[/bold green]")
+        if available_proxies:
+            for p in available_proxies:
+                console.print(f"  • ID #{p.id} | Name: {p.name or 'N/A'} | URL: {p.url[:50]}...")
+        else:
+            console.print("  [yellow](None available currently)[/yellow]")
         return
 
     if not group_accounts:
-        console.print(f"[bold yellow]⚠️ Không có tài khoản nào thuộc nhóm {day_name} với status = '{status}'. Thoát.[/bold yellow]")
+        console.print(f"[bold yellow]⚠️ No accounts found in group {day_name} with status = '{status}'. Exiting.[/bold yellow]")
         return
 
     if concurrency <= 0:
         console.print(
-            "[bold red]❌ Không có Proxy nào có status = 'available' trong CSDL!\n"
-            "   Concurrency phụ thuộc vào proxy available nên không thể khởi động.\n"
-            "   Gợi ý: Kiểm tra danh sách proxy: python main-cli.py proxy list\n"
-            "          Hoặc reset proxy: python main-cli.py proxy set-status <id> available[/bold red]"
+            "[bold red]❌ No proxies with status = 'available' found in database!\n"
+            "   Concurrency strictly depends on available proxies; cannot launch workers.\n"
+            "   Tips: Check proxy list: python main-cli.py proxy list\n"
+            "         Or reset proxy status: python main-cli.py proxy set-status <id> available[/bold red]"
         )
         return
 
-    # 5. Đưa danh sách tài khoản vào Queue và khởi chạy Worker Pool
+    # 5. Populate account queue and start ThreadPool with live Rich Progress UI
     acc_queue: queue.Queue = queue.Queue()
     for acc in group_accounts:
         acc_queue.put(acc)
 
     redroid_mgr = RedroidManager()
     scrcpy_mgr = ScrcpyManager()
-
     total_tasks = len(group_accounts)
+
     console.print(
-        f"\n[bold green]🚀 Bắt đầu xử lý {total_tasks} tài khoản của nhóm {day_name} "
-        f"với Concurrency = {concurrency} (phụ thuộc {avail_count} proxy available)...[/bold green]\n"
+        f"\n[bold green]🚀 Commencing execution of {total_tasks} account(s) for {day_name} "
+        f"with Concurrency = {concurrency} (bound to {avail_count} available proxy URL(s))...[/bold green]\n"
     )
 
-    def worker_loop(worker_id: int):
-        while not stop_event.is_set():
-            try:
-                account: Account = acc_queue.get_nowait()
-            except queue.Empty:
-                break
+    # Initialize intuitive Rich Progress display
+    progress = Progress(
+        SpinnerColumn(),
+        TextColumn("[bold cyan]{task.description}[/bold cyan]"),
+        BarColumn(bar_width=36, style="grey37", complete_style="bold green"),
+        MofNCompleteColumn(),
+        TaskProgressColumn(),
+        TimeElapsedColumn(),
+        TimeRemainingColumn(),
+        console=console,
+        transient=False,
+    )
 
-            try:
-                run_account_scrcpy_session(
-                    acc=account,
-                    day_name=day_name,
-                    open_fb=open_app,
-                    redroid_mgr=redroid_mgr,
-                    scrcpy_mgr=scrcpy_mgr,
-                )
-            except Exception as e:
-                console.print(f"[bold red]Worker #{worker_id} gặp lỗi khi xử lý UID {account.uid}: {e}[/bold red]")
-            finally:
-                acc_queue.task_done()
+    with progress:
+        # Main overall progress bar
+        main_task_id = progress.add_task(
+            f"Overall Progress [{en_label}]",
+            total=total_tasks,
+        )
 
-    threads: List[threading.Thread] = []
-    for wid in range(1, concurrency + 1):
-        t = threading.Thread(target=worker_loop, args=(wid,), daemon=True)
-        t.start()
-        threads.append(t)
+        # Individual worker status indicators
+        worker_task_ids: Dict[int, int] = {}
+        for wid in range(1, concurrency + 1):
+            worker_task_ids[wid] = progress.add_task(
+                f"[dim]Worker #{wid}: Initializing...[/dim]",
+                total=None,
+            )
 
-    # Chờ tất cả worker hoàn thành hoặc nhận Ctrl+C
-    try:
-        while any(t.is_alive() for t in threads):
-            time.sleep(0.5)
-    except KeyboardInterrupt:
-        handle_sigint(None, None)
+        def worker_loop(wid: int):
+            while not stop_event.is_set():
+                try:
+                    account: Account = acc_queue.get_nowait()
+                except queue.Empty:
+                    break
 
-    console.print(f"\n[bold green]🎉 Hoàn tất tất cả tài khoản trong nhóm {day_name}![/bold green]")
+                try:
+                    run_account_scrcpy_session(
+                        acc=account,
+                        day_name=day_name,
+                        worker_id=wid,
+                        progress=progress,
+                        worker_task_id=worker_task_ids[wid],
+                        open_fb=open_app,
+                        redroid_mgr=redroid_mgr,
+                        scrcpy_mgr=scrcpy_mgr,
+                    )
+                except Exception as e:
+                    progress.console.print(f"[bold red]Worker #{wid} encountered an exception on UID {account.uid}: {e}[/bold red]")
+                finally:
+                    progress.advance(main_task_id, 1)
+                    acc_queue.task_done()
+
+            progress.update(
+                worker_task_ids[wid],
+                description=f"[bold dim]Worker #{wid}: Completed / Idle[/bold dim]",
+            )
+
+        threads: List[threading.Thread] = []
+        for wid in range(1, concurrency + 1):
+            t = threading.Thread(target=worker_loop, args=(wid,), daemon=True)
+            t.start()
+            threads.append(t)
+
+        try:
+            while any(t.is_alive() for t in threads):
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            handle_sigint(None, None)
+
+    console.print(f"\n[bold green]🎉 All {total_tasks} account(s) in group {day_name} have completed![/bold green]")
 
 
 if __name__ == "__main__":
