@@ -69,31 +69,23 @@ def main(
     """Executes single_listing action with specific or random property ID for live accounts."""
     bridge = V1DatabaseBridge()
     prop = None
+    is_random_mode = False
 
-    # 1. Resolve Property: either via --random-product (-r) or --property-id (-p)
-    if random_product:
-        console.print(f"[bold cyan]🎲 Fetching a random active property from CRM server (transaction_type: '{transaction_type}')...[/bold cyan]")
-        prop = bridge.get_random_crm_property(transaction_type=transaction_type)
-        if not prop:
-            prop = bridge.get_random_active_product(transaction_type=transaction_type)
-
-        if not prop:
-            console.print(f"[bold red]❌ Error: No active selling property found on CRM server for transaction type '{transaction_type}'![/bold red]")
-            raise typer.Exit(code=1)
-
-        property_id = str(prop.get("pid") or prop.get("product_code") or prop.get("id"))
-        console.print(f"[bold green]✔ Picked Random Property: [{prop.get('pid')}] {prop.get('title')} ({prop.get('transaction_type')})[/bold green]")
-    elif property_id:
-        console.print(f"[bold cyan]🔍 Checking Property ID '{property_id}' in CRM...[/bold cyan]")
+    # 1. Resolve Mode: either specific --property-id (-p) or --random-product (-r)
+    if property_id:
+        console.print(f"[bold cyan]🔍 Checking targeted Property ID '{property_id}' in CRM...[/bold cyan]")
         prop = bridge.get_crm_property_by_id(property_id)
         if not prop:
             console.print(f"[bold red]❌ Error: CRM Property with ID or productCode '{property_id}' not found![/bold red]")
             console.print("[dim yellow]Hint: Check 'Property' table in CRM database or run database sync.[/dim yellow]")
             raise typer.Exit(code=1)
         console.print(f"[green]✔ Found Property: [{prop.get('pid')}] {prop.get('title')} ({prop.get('transaction_type')})[/green]")
-    else:
-        console.print("[bold red]❌ Error: You must specify either --property-id (-p) or --random-product (-r)![/bold red]")
-        raise typer.Exit(code=1)
+    elif random_product or property_id is None:
+        is_random_mode = True
+        console.print(
+            f"[bold cyan]🎲 Random Product Mode Enabled: Each account will independently fetch its OWN random active property from CRM server "
+            f"(transaction_type: '{transaction_type}')...[/bold cyan]"
+        )
 
     target_live_uids: List[str] = []
 
@@ -131,8 +123,9 @@ def main(
         raise typer.Exit(code=1)
 
     # 2. Display summary table
-    table = Table(title=f"Single Listing Plan (Property ID: {property_id})")
-    table.add_column("Property Code", style="cyan")
+    plan_title = f"Single Listing Plan (Property ID: {property_id})" if not is_random_mode else "Single Listing Plan (🎲 Random Property per Account)"
+    table = Table(title=plan_title)
+    table.add_column("Property Mode", style="cyan")
     table.add_column("Type", style="magenta")
     table.add_column("Groups/Acc", style="yellow")
     table.add_column("Live Accounts Count", style="green")
@@ -140,8 +133,8 @@ def main(
     table.add_column("Auto-Stop", style="red")
 
     table.add_row(
-        str(prop.get("pid") or property_id),
-        str(prop.get("transaction_type")),
+        str(prop.get("pid") or property_id) if not is_random_mode else "Random per Account (Mỗi nick 1 căn)",
+        str(prop.get("transaction_type") if prop else transaction_type),
         str(group_count),
         str(len(target_live_uids)),
         str(concurrency),
@@ -151,24 +144,40 @@ def main(
     console.print(f"[dim]Live target UIDs: {', '.join(target_live_uids)}[/dim]\n")
 
     if dry_run:
+        if is_random_mode:
+            console.print("[bold cyan]🎲 Sampling random active properties from CRM for each account preview:[/bold cyan]")
+            preview_table = Table(title="Sample Random Property Distribution per UID", show_lines=True)
+            preview_table.add_column("#", justify="center", style="dim", width=4)
+            preview_table.add_column("UID", style="cyan", width=18)
+            preview_table.add_column("Account Name", style="white")
+            preview_table.add_column("Sample Random Property from Server", style="green")
+            preview_table.add_column("Type", style="yellow", width=10)
+
+            for idx, uid in enumerate(target_live_uids, 1):
+                acc = AccountRepository.get_by_uid(uid)
+                sample_p = bridge.get_random_product_for_account(acc) if acc else bridge.get_random_crm_property(transaction_type=transaction_type)
+                p_code = sample_p.get("pid") if sample_p else "N/A"
+                p_title = (sample_p.get("title") or "")[:40] if sample_p else "N/A"
+                p_type = sample_p.get("transaction_type") if sample_p else transaction_type
+                preview_table.add_row(str(idx), uid, acc.username if acc else "N/A", f"[{p_code}] {p_title}...", str(p_type))
+            console.print(preview_table)
+
         console.print("[bold yellow]🔍 [DRY RUN] Preview complete. No containers or automation steps were executed.[/bold yellow]")
         return
-
-    params = {
-        "group_count": group_count,
-        "transaction_type": prop.get("transaction_type", "rental"),
-        "use_ai": use_ai,
-        "use_v1_product": True,
-        "property_id": property_id,
-    }
 
     # 3. Execute in parallel using ThreadPoolExecutor
     console.print(f"[bold green]🚀 Launching Single Listing across {len(target_live_uids)} live account(s)...[/bold green]")
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        futures = [
-            executor.submit(_run_single_account, uid, "single_listing", params, auto_stop)
-            for uid in target_live_uids
-        ]
+        futures = []
+        for uid in target_live_uids:
+            acc_params = {
+                "group_count": group_count,
+                "transaction_type": prop.get("transaction_type", transaction_type) if prop else transaction_type,
+                "use_ai": use_ai,
+                "use_v1_product": True,
+                "property_id": property_id if not is_random_mode else None,
+            }
+            futures.append(executor.submit(_run_single_account, uid, "single_listing", acc_params, auto_stop))
         results = [f.result() for f in futures]
 
     success_count = sum(1 for r in results if r)
