@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-Standalone Runner Script for Single Listing by Property ID.
+Standalone Runner Script for Single Listing by Property ID (or Random CRM Property).
 
 Usage:
-  # Using explicit list of UIDs (only live accounts will be executed):
-  python scripts/run_single_listing.py -p 1234 -u "6159990001,6159990002"
+  # Using random active property from CRM server for live accounts in group 0:
+  python scripts/run_single_listing.py -r -g 0 --auto-stop
 
-  # Or using account group_id from database (automatically filters status = 'live'):
-  python scripts/run_single_listing.py -p 1234 -g 0
+  # Random property with dry-run preview:
+  python scripts/run_single_listing.py -r -g 0 --dry-run
 
-  # Custom groups count and concurrency:
+  # Random property filtered by transaction type (rental, sale, transfer):
+  python scripts/run_single_listing.py -r -t sale -g 0
+
+  # Using explicit Property ID:
   python scripts/run_single_listing.py -p 1234 -g 0 -c 3 -m 2 --auto-stop
 """
 
@@ -42,24 +45,45 @@ console = Console()
 
 @app.command()
 def main(
-    property_id: str = typer.Option(..., "--property-id", "-p", help="Target CRM Property ID or Product Code"),
+    property_id: Optional[str] = typer.Option(None, "--property-id", "-p", help="Target CRM Property ID or Product Code"),
+    random_product: bool = typer.Option(False, "--random-product", "-r", help="Pick a random active property from CRM server"),
+    transaction_type: str = typer.Option("rental", "--transaction-type", "-t", help="Transaction type for random property (rental, sale, transfer. Default: rental)"),
     uids: Optional[List[str]] = typer.Option(None, "--uids", "-u", help="Comma-separated or repeated Facebook account UIDs"),
     group_id: Optional[int] = typer.Option(None, "--group-id", "-g", help="Account group_id in database to fetch live accounts"),
     group_count: int = typer.Option(3, "--group-count", "-c", help="Number of Facebook groups to post per account"),
     concurrency: int = typer.Option(2, "--concurrency", "-m", help="Concurrent worker containers"),
     use_ai: bool = typer.Option(True, "--use-ai/--no-ai", help="Enable Gemini AI content rewriting"),
     auto_stop: bool = typer.Option(False, "--auto-stop", help="Automatically stop container and release proxy upon completion"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview plan and target property without running containers"),
 ):
-    """Executes single_listing action with specific property ID for live accounts."""
-    console.print(f"[bold cyan]🔍 Checking Property ID '{property_id}' in CRM...[/bold cyan]")
+    """Executes single_listing action with specific or random property ID for live accounts."""
     bridge = V1DatabaseBridge()
-    prop = bridge.get_crm_property_by_id(property_id)
-    if not prop:
-        console.print(f"[bold red]❌ Error: CRM Property with ID or productCode '{property_id}' not found![/bold red]")
-        console.print("[dim yellow]Hint: Check 'Property' table in CRM database or run database sync.[/dim yellow]")
-        raise typer.Exit(code=1)
+    prop = None
 
-    console.print(f"[green]✔ Found Property: [{prop.get('pid')}] {prop.get('title')} ({prop.get('transaction_type')})[/green]")
+    # 1. Resolve Property: either via --random-product (-r) or --property-id (-p)
+    if random_product:
+        console.print(f"[bold cyan]🎲 Fetching a random active property from CRM server (transaction_type: '{transaction_type}')...[/bold cyan]")
+        prop = bridge.get_random_crm_property(transaction_type=transaction_type)
+        if not prop:
+            prop = bridge.get_random_active_product(transaction_type=transaction_type)
+
+        if not prop:
+            console.print(f"[bold red]❌ Error: No active selling property found on CRM server for transaction type '{transaction_type}'![/bold red]")
+            raise typer.Exit(code=1)
+
+        property_id = str(prop.get("pid") or prop.get("product_code") or prop.get("id"))
+        console.print(f"[bold green]✔ Picked Random Property: [{prop.get('pid')}] {prop.get('title')} ({prop.get('transaction_type')})[/bold green]")
+    elif property_id:
+        console.print(f"[bold cyan]🔍 Checking Property ID '{property_id}' in CRM...[/bold cyan]")
+        prop = bridge.get_crm_property_by_id(property_id)
+        if not prop:
+            console.print(f"[bold red]❌ Error: CRM Property with ID or productCode '{property_id}' not found![/bold red]")
+            console.print("[dim yellow]Hint: Check 'Property' table in CRM database or run database sync.[/dim yellow]")
+            raise typer.Exit(code=1)
+        console.print(f"[green]✔ Found Property: [{prop.get('pid')}] {prop.get('title')} ({prop.get('transaction_type')})[/green]")
+    else:
+        console.print("[bold red]❌ Error: You must specify either --property-id (-p) or --random-product (-r)![/bold red]")
+        raise typer.Exit(code=1)
 
     target_live_uids: List[str] = []
 
@@ -108,6 +132,10 @@ def main(
     )
     console.print(table)
     console.print(f"[dim]Live target UIDs: {', '.join(target_live_uids)}[/dim]\n")
+
+    if dry_run:
+        console.print("[bold yellow]🔍 [DRY RUN] Preview complete. No containers or automation steps were executed.[/bold yellow]")
+        return
 
     params = {
         "group_count": group_count,
