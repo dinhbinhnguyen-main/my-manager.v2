@@ -616,10 +616,11 @@ class FBSingleListingAction:
         use_ai: bool = True,
         transaction_type: Optional[str] = None,
         custom_content: Optional[str] = None,
-        image_paths: Optional[List[str]] = None
+        image_paths: Optional[List[str]] = None,
+        property_id: Optional[str] = None
     ) -> bool:
         """Entry point executing Single Listing workflow across N groups."""
-        logger.info(f"Preparing Single Listing action for {self.account.uid} (target: {group_count} groups)...")
+        logger.info(f"Preparing Single Listing action for {self.account.uid} (target: {group_count} groups, property_id: '{property_id}')...")
 
         category = getattr(self.account, 'category', 'real_estate') or 'real_estate'
         trans_type = transaction_type or getattr(self.account, 'transaction_type', 'rental') or 'rental'
@@ -629,45 +630,53 @@ class FBSingleListingAction:
         description: str = custom_content or "Thảo luận chia sẻ bài viết bất động sản chính chủ Đà Lạt."
         price: str = "1000000"
 
-        if use_v1_product:
+        product = None
+        if property_id:
+            logger.info(f"Fetching targeted Property with ID '{property_id}' for UID {self.account.uid}...")
+            product = self.v1_bridge.get_crm_property_by_id(property_id)
+            if not product:
+                logger.error(f"CRM Property with ID '{property_id}' not found! Aborting single_listing.")
+                return False
+        elif use_v1_product:
             product = self.v1_bridge.get_random_product_for_account(self.account)
-            if product:
-                raw_title, raw_desc = self.v1_bridge.format_product_summary(product)
-                is_rental = str(product.get("transaction_type")) in ("rental", "1")
-                trans_type = "rental" if is_rental else "sale"
 
-                if use_ai:
-                    ai_t, ai_d = self.ai_service.rewrite_real_estate_listing(raw_title, raw_desc, is_rental=is_rental)
-                    t_clean = str(ai_t).strip() if ai_t else ""
-                    if t_clean and not t_clean.lower().startswith("```") and len(t_clean) >= 5:
-                        title = t_clean[:90].strip()
-                    else:
-                        title = raw_title[:90].strip() or "BẤT ĐỘNG SẢN GIÁ TỐT"
+        if product:
+            raw_title, raw_desc = self.v1_bridge.format_product_summary(product)
+            is_rental = str(product.get("transaction_type")) in ("rental", "1")
+            trans_type = "rental" if is_rental else "sale"
 
-                    d_clean = str(ai_d).strip() if ai_d else ""
-                    if d_clean and not d_clean.lower().startswith("```") and len(d_clean) >= 10:
-                        description = d_clean
-                    else:
-                        description = raw_desc
+            if use_ai:
+                ai_t, ai_d = self.ai_service.rewrite_real_estate_listing(raw_title, raw_desc, is_rental=is_rental)
+                t_clean = str(ai_t).strip() if ai_t else ""
+                if t_clean and not t_clean.lower().startswith("```") and len(t_clean) >= 5:
+                    title = t_clean[:90].strip()
                 else:
                     title = raw_title[:90].strip() or "BẤT ĐỘNG SẢN GIÁ TỐT"
+
+                d_clean = str(ai_d).strip() if ai_d else ""
+                if d_clean and not d_clean.lower().startswith("```") and len(d_clean) >= 10:
+                    description = d_clean
+                else:
                     description = raw_desc
+            else:
+                title = raw_title[:90].strip() or "BẤT ĐỘNG SẢN GIÁ TỐT"
+                description = raw_desc
 
-                if not images:
-                    images = self.v1_bridge.get_product_images(str(product.get("id")))[:5]
+            if not images:
+                images = self.v1_bridge.get_product_images(str(product.get("id")))[:5]
 
-                raw_price = product.get("price", 1000000)
-                unit = str(product.get("unit", "")).lower()
-                try:
-                    p_val = float(raw_price)
-                    if "million_per_month" in unit or is_rental:
-                        price = str(int(p_val * 1_000_000)) if p_val < 1000 else str(int(p_val))
-                    elif "billion" in unit or (0 < p_val < 1000):
-                        price = str(int(p_val * 1_000_000_000))
-                    else:
-                        price = str(int(p_val))
-                except Exception:
-                    price = "1000000"
+            raw_price = product.get("price", 1000000)
+            unit = str(product.get("unit", "")).lower()
+            try:
+                p_val = float(raw_price)
+                if "million_per_month" in unit or is_rental:
+                    price = str(int(p_val * 1_000_000)) if p_val < 1000 else str(int(p_val))
+                elif "billion" in unit or (0 < p_val < 1000):
+                    price = str(int(p_val * 1_000_000_000))
+                else:
+                    price = str(int(p_val))
+            except Exception:
+                price = "1000000"
 
         return self.execute_single_listing_pipeline(
             target_groups_count=group_count,

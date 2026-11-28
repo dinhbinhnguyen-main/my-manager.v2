@@ -250,59 +250,103 @@ class V1DatabaseBridge:
 
             r = dict(row)
             conn.close()
-
-            prop_type = str(r.get("propertyType") or "TOWNHOUSE").upper()
-            raw_cat = CRM_PROPERTY_TYPE_MAP.get(prop_type, "Nhà phố")
-            category_key = prop_type.lower()
-
-            price_vnd = r.get("priceVnd") or 0
-            area = r.get("landAreaM2") or 0
-
-            images_list = []
-            raw_images = r.get("images")
-            if raw_images:
-                try:
-                    images_list = json.loads(raw_images)
-                except Exception:
-                    pass
-            thumb = r.get("thumbnailUrl")
-            if thumb and thumb not in images_list:
-                images_list.insert(0, thumb)
-
-            return {
-                "id": str(r.get("id")),
-                "pid": r.get("productCode") or str(r.get("id")),
-                "product_code": r.get("productCode"),
-                "title": r.get("title") or f"{raw_cat} {r.get('fullAddress') or ''}",
-                "category": category_key,
-                "property_type": prop_type,
-                "transaction_type": standard_trans,
-                "price": price_vnd,
-                "price_vnd": price_vnd,
-                "unit": "VND",
-                "area": area,
-                "floor_area": r.get("floorAreaM2"),
-                "floors": r.get("floors") or 1,
-                "structure": r.get("floors") or 1,
-                "bedrooms": r.get("totalBedrooms") or 0,
-                "bathrooms": r.get("bathrooms") or 1,
-                "function": f"{r.get('totalBedrooms', 0)} PN, {r.get('bathrooms', 1)} WC" if r.get("totalBedrooms") else "",
-                "street": r.get("street") or "",
-                "ward": _format_ward(r.get("ward") or ""),
-                "district": _format_district(r.get("city") or "Đà Lạt"),
-                "city": r.get("city") or "Đà Lạt",
-                "province": _format_province(r.get("province") or "Lâm Đồng"),
-                "full_address": r.get("fullAddress") or "",
-                "legal": r.get("legalNotes") or r.get("ownershipForm") or "",
-                "building_line": CRM_ACCESS_TYPE_MAP.get(str(r.get("accessType") or "").upper(), ""),
-                "furniture": CRM_FURNITURE_MAP.get(str(r.get("furnitureStatus") or "").upper(), ""),
-                "description": r.get("description") or "",
-                "images": images_list,
-                "thumbnail_url": thumb,
-                "source": "crm",
-            }
+            return self._format_crm_property_row(r)
         except Exception as e:
             logger.error(f"Error querying CRM Property: {e}")
+            return None
+
+    def _format_crm_property_row(self, r: Dict[str, Any]) -> Dict[str, Any]:
+        """Formats a CRM Property database row dict into standardized product dict."""
+        prop_type = str(r.get("propertyType") or "TOWNHOUSE").upper()
+        raw_cat = CRM_PROPERTY_TYPE_MAP.get(prop_type, "Nhà phố")
+        category_key = prop_type.lower()
+
+        price_vnd = r.get("priceVnd") or 0
+        area = r.get("landAreaM2") or 0
+
+        trans_clean = str(r.get("transactionType") or "").lower().strip()
+        if trans_clean in ("rent", "rental", "thue", "cho_thue", "1"):
+            standard_trans = "rental"
+        elif trans_clean in ("transfer", "sang_nhuong", "2"):
+            standard_trans = "transfer"
+        else:
+            standard_trans = "sale"
+
+        images_list = []
+        raw_images = r.get("images")
+        if raw_images:
+            try:
+                images_list = json.loads(raw_images)
+            except Exception:
+                pass
+        thumb = r.get("thumbnailUrl")
+        if thumb and thumb not in images_list:
+            images_list.insert(0, thumb)
+
+        return {
+            "id": str(r.get("id")),
+            "pid": r.get("productCode") or str(r.get("id")),
+            "product_code": r.get("productCode"),
+            "title": r.get("title") or f"{raw_cat} {r.get('fullAddress') or ''}",
+            "category": category_key,
+            "property_type": prop_type,
+            "transaction_type": standard_trans,
+            "price": price_vnd,
+            "price_vnd": price_vnd,
+            "unit": "VND",
+            "area": area,
+            "floor_area": r.get("floorAreaM2"),
+            "floors": r.get("floors") or 1,
+            "structure": r.get("floors") or 1,
+            "bedrooms": r.get("totalBedrooms") or 0,
+            "bathrooms": r.get("bathrooms") or 1,
+            "function": f"{r.get('totalBedrooms', 0)} PN, {r.get('bathrooms', 1)} WC" if r.get("totalBedrooms") else "",
+            "street": r.get("street") or "",
+            "ward": _format_ward(r.get("ward") or ""),
+            "district": _format_district(r.get("city") or "Đà Lạt"),
+            "city": r.get("city") or "Đà Lạt",
+            "province": _format_province(r.get("province") or "Lâm Đồng"),
+            "full_address": r.get("fullAddress") or "",
+            "legal": r.get("legalNotes") or r.get("ownershipForm") or "",
+            "building_line": CRM_ACCESS_TYPE_MAP.get(str(r.get("accessType") or "").upper(), ""),
+            "furniture": CRM_FURNITURE_MAP.get(str(r.get("furnitureStatus") or "").upper(), ""),
+            "description": r.get("description") or "",
+            "images": images_list,
+            "thumbnail_url": thumb,
+            "source": "crm",
+        }
+
+    def get_crm_property_by_id(self, property_id: Union[str, int]) -> Optional[Dict[str, Any]]:
+        """Retrieves a specific Property from synced CRM database by id or productCode."""
+        self.sync_crm_database()
+        if not self._crm_db_path.exists():
+            logger.warning(f"CRM DB not found at {self._crm_db_path}")
+            return None
+
+        p_str = str(property_id).strip()
+        try:
+            conn = sqlite3.connect(str(self._crm_db_path), timeout=10.0)
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+
+            query = """
+                SELECT * FROM Property
+                WHERE id = ? OR productCode = ? OR LOWER(productCode) = ?
+                LIMIT 1
+            """
+            cursor.execute(query, (p_str, p_str, p_str.lower()))
+            row = cursor.fetchone()
+            conn.close()
+
+            if row:
+                res = self._format_crm_property_row(dict(row))
+                logger.info(f"Retrieved CRM Property by ID '{property_id}': [{res.get('pid')}] {res.get('title')}")
+                return res
+
+            logger.warning(f"CRM Property with ID or productCode '{property_id}' not found.")
+            return None
+        except Exception as e:
+            logger.error(f"Error querying CRM Property by ID '{property_id}': {e}")
             return None
 
     def get_random_product_for_account(

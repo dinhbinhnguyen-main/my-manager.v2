@@ -81,7 +81,8 @@ class FBActionRouter:
                 use_ai=params.get("use_ai", True),
                 transaction_type=params.get("transaction_type"),
                 custom_content=params.get("custom_content", params.get("content")),
-                image_paths=params.get("image_paths", [])
+                image_paths=params.get("image_paths", []),
+                property_id=params.get("property_id", params.get("product_id"))
             )
 
         elif action in ["post_group", "fb_post_group"]:

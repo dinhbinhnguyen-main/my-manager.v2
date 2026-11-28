@@ -320,6 +320,7 @@ def run_single_listing_cmd(
     transaction_type: str = typer.Option("rental", "--trans-type", "-t", help="Transaction type: rental or sale"),
     use_ai: bool = typer.Option(True, "--use-ai/--no-ai", help="Use Gemini AI rewriting"),
     use_v1_product: bool = typer.Option(True, "--v1-prod/--no-v1-prod", help="Fetch product from v1 database"),
+    property_id: Optional[str] = typer.Option(None, "--property-id", "-p", help="Specific Property/Product ID to post"),
     concurrency: int = typer.Option(2, "--concurrency", "-m", help="Number of concurrent workers"),
     auto_stop: bool = typer.Option(False, "--auto-stop", help="Auto stop container and release proxy after finish"),
 ):
@@ -329,9 +330,12 @@ def run_single_listing_cmd(
         "transaction_type": transaction_type,
         "use_ai": use_ai,
         "use_v1_product": use_v1_product,
+        "property_id": property_id,
     }
     target_uids = _parse_uids(uids)
     console.print(f"[bold green]🚀 Running Single Listing on {len(target_uids)} accounts ({group_count} groups each)...[/bold green]")
+    if property_id:
+        console.print(f"[bold cyan]📌 Targeted Property ID: {property_id}[/bold cyan]")
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
         futures = [executor.submit(_run_single_account, uid, "single_listing", params, auto_stop) for uid in target_uids]
         for f in futures:
