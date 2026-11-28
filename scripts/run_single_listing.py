@@ -167,7 +167,7 @@ def main(
     table.add_column("Auto-Stop", style="red")
 
     table.add_row(
-        str(prop.get("pid") or property_id) if not is_random_mode else "Random per Account (Mỗi nick 1 căn)",
+        str(prop.get("pid") or property_id) if not is_random_mode else "Random per Account (1 property per UID)",
         str(prop.get("transaction_type") if prop else transaction_type),
         str(group_count),
         str(len(target_live_uids)),
