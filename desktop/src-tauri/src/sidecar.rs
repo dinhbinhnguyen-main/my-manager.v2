@@ -255,6 +255,9 @@ fn spawn_into_inner(inner: &Arc<Mutex<SidecarInner>>) {
         &port.to_string(),
     ])
     .current_dir(&guard.config.base_dir)
+    // Clear AppImage-injected Python env vars (PYTHONHOME/PYTHONPATH pointing to /tmp/.mount_*)
+    .env_remove("PYTHONHOME")
+    .env_remove("PYTHONPATH")
     .env("PYTHONUNBUFFERED", "1")
     .env("PYTHONIOENCODING", "utf-8")
     .stdout(stdout_stdio)
