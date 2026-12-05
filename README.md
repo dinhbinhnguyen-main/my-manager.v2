@@ -54,6 +54,48 @@ python -m pytest
 
 ---
 
+## Portable Data Migration (AppImage & macOS `.app`)
+
+Because the Desktop binary (`AppImage` on Linux, `.app`/`.dmg` on macOS) does **not** bundle `data/` or `manager.db`, use `scripts/migrate_data.py` when moving the app to a new folder or machine:
+
+### 1. Export from Old Workspace
+```bash
+# Export manager.db, crm_dev.db, and logos/
+python scripts/migrate_data.py export -o my_manager_export.tar.gz
+
+# Optional: also include APKs and/or 11GB+ container volumes
+python scripts/migrate_data.py export -o my_manager_export.tar.gz --include-apks --include-containers
+```
+
+### 2. Import on Linux (AppImage)
+```bash
+python scripts/migrate_data.py import my_manager_export.tar.gz \
+  --target-dir /path/to/new-workspace \
+  --appimage "/path/to/My Manager v2_2.0.0_amd64.AppImage"
+
+# Launch via generated helper (sets MY_MANAGER_BASE_DIR automatically)
+/path/to/new-workspace/run-appimage.sh
+```
+
+### 3. Import & Run on macOS (`.app` / `.dmg`)
+1. Ensure Conda env `my-manager.v2`, `android-platform-tools`, `scrcpy`, and Lima VM (`mm-start`) are ready (see [docs/DESKTOP_BUILD.md](docs/DESKTOP_BUILD.md)).
+2. Copy the repo (`main-cli.py`, `src/`, `scripts/`) and `my_manager_export.tar.gz` to your macOS directory, then run import:
+   ```bash
+   conda activate my-manager.v2
+   python scripts/migrate_data.py import my_manager_export.tar.gz --target-dir /path/to/my-manager.v2
+   ```
+   *(If containers live inside a custom path or Lima VM mount, pass `--containers-dir /path/to/containers`.)*
+3. Launch the macOS `.app` pointing to that workspace:
+   ```bash
+   # Option A: Launch from Terminal with MY_MANAGER_BASE_DIR
+   MY_MANAGER_BASE_DIR=/path/to/my-manager.v2 open -a "/Applications/My Manager v2.app"
+
+   # Option B: Persist MY_MANAGER_BASE_DIR for Finder / Spotlight launches
+   launchctl setenv MY_MANAGER_BASE_DIR /path/to/my-manager.v2
+   ```
+
+---
+
 ## Project Structure
 
 ```text

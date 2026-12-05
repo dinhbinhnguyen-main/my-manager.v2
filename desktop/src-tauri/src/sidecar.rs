@@ -297,6 +297,20 @@ pub fn resolve_base_dir() -> PathBuf {
     }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
+    // AppImage mounts SquashFS to /tmp/.mount_*, so current_exe() points to /tmp.
+    // Check APPIMAGE (actual .AppImage path) and OWD (original working dir) first.
+    if let Ok(appimage_path) = env::var("APPIMAGE") {
+        let mut cur = PathBuf::from(appimage_path).parent().map(|p| p.to_path_buf());
+        for _ in 0..4 {
+            if let Some(dir) = cur {
+                candidates.push(dir.clone());
+                cur = dir.parent().map(|p| p.to_path_buf());
+            }
+        }
+    }
+    if let Ok(owd) = env::var("OWD") {
+        candidates.push(PathBuf::from(owd));
+    }
     if let Ok(cwd) = env::current_dir() {
         candidates.push(cwd.clone());
         if let Some(parent) = cwd.parent() {
@@ -311,6 +325,11 @@ pub fn resolve_base_dir() -> PathBuf {
                 cur = dir.parent().map(|p| p.to_path_buf());
             }
         }
+    }
+    if let Ok(home) = env::var("HOME") {
+        let h = PathBuf::from(home);
+        candidates.push(h.join("Devs").join("my-manager.v2"));
+        candidates.push(h.join("Dev").join("my-manager.v2"));
     }
 
     for cand in candidates {

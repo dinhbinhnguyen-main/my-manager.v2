@@ -62,6 +62,8 @@ htmlcov/
 /local.db*
 
 # User requested ignores
+/data/apks/
+/data/backups/
 /data/containers
 /data/containers/
 /data/containers*
@@ -70,10 +72,12 @@ htmlcov/
 /data/logs/
 /data/manager.db*
 
-# Application logs & large binaries
+# Application logs, exports & large binaries
 /logs/
 *.log
 *.apk
+*.tar.gz
+run-appimage.sh
 /data/dumps/
 /tests/dumps
 
@@ -85,4 +89,5 @@ desktop/src-tauri/target/
 desktop/src-tauri/gen/
 *.tsbuildinfo
 
+*.AppImage 
 
