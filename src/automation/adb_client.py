@@ -5,16 +5,16 @@ import logging
 import subprocess
 from typing import Optional
 
-from src.core.constants import DEFAULT_ADB_START_PORT
+from src.core.constants import DEFAULT_ADB_START_PORT, get_adb_host
 
 logger = logging.getLogger(__name__)
 
 
 class ADBClient:
-    def __init__(self, host: str = "127.0.0.1", port: int = DEFAULT_ADB_START_PORT):
-        self.host = host
+    def __init__(self, host: Optional[str] = None, port: int = DEFAULT_ADB_START_PORT):
+        self.host = host or get_adb_host()
         self.port = port
-        self.target = f"{host}:{port}"
+        self.target = f"{self.host}:{port}"
 
     def connect(self) -> bool:
         """Connects ADB daemon to target port."""

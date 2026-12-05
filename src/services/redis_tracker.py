@@ -33,6 +33,16 @@ class RedisTracker:
     def is_connected(self) -> bool:
         return self._connected
 
+    def close(self) -> None:
+        """Closes underlying Redis client connections if open."""
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception:
+                pass
+            self._client = None
+            self._connected = False
+
     def publish_event(self, event_type: str, data: Dict[str, Any]):
         """Publishes an event payload to Redis Pub/Sub channel."""
         if not self._connected or not self._client:

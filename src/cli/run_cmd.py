@@ -10,7 +10,6 @@ from concurrent.futures import ThreadPoolExecutor
 from src.db.repository import AccountRepository, RedroidRepository, ProxyRepository
 from src.automation.base_automator import BaseAutomator
 from src.automation.facebook.login import FBLoginAction, record_login_result
-from src.automation.facebook.warmup import FBWarmupAction
 from src.automation.facebook.marketplace import FBMarketplaceAction
 
 from src.redroid.manager import RedroidManager
@@ -36,148 +35,27 @@ def _parse_uids(uids: List[str]) -> List[str]:
 
 
 def _run_single_account(uid: str, action: str, params: dict, auto_stop: bool = False):
-    uid = re.sub(r'[\'"\s]', '', str(uid))
     """Worker task executing action on single account's Redroid container with auto-start & proxy."""
-    acc = AccountRepository.get_by_uid(uid)
-    if not acc:
-        from src.core.models import Account
-        console.print(f"[dim yellow]Account UID {uid} not in DB accounts table. Using transient account profile...[/dim yellow]")
-        acc = Account(uid=uid, password="", username=f"User_{uid}")
+    from src.automation.execution_service import run_account_action
 
-    # 1. Acquire Proxy from pool for this account (Strict requirement: App opening must always use proxy)
-    is_proxy_required = str(action).lower().strip() in [
-        "open_facebook_scrcpy",
-        "open_scrcpy",
-        "open_facebook",
-        "open_app",
-        "view_account",
-        "fb_scrcpy",
-        "fb_open_scrcpy",
-        "login",
-        "fb_login",
-        "check_group_limit",
-        "check_limit",
-        "group_limit",
-    ] or params.get("require_proxy", False)
-
-    proxy = None
-    max_proxy_wait = 30
-    poll_start = time.time()
-    while time.time() - poll_start < max_proxy_wait:
-        proxy = ProxyRepository.acquire_available_proxy(uid)
-        if proxy:
-            break
-        if not is_proxy_required:
-            break
-        console.print(f"[dim yellow]Proxy is required for UID {uid}. Waiting for an available proxy in pool...[/dim yellow]")
-        time.sleep(2.0)
-
-    proxy_url = proxy.url if proxy else None
-    if proxy:
-        console.print(f"[green]Acquired proxy #{proxy.id} for UID {uid}: {proxy.name or proxy.url[:35]}...[/green]")
-    else:
-        if is_proxy_required:
-            console.print(f"[bold red]❌ Cannot proceed for UID {uid}: Proxy is strictly required (opening app must use proxy) but no available proxy was found in pool![/bold red]")
-            return False
-        console.print(f"[yellow]No available proxy found in pool for UID {uid}. Running with default network.[/yellow]")
-
-    redroid_inst = None
-    automator = None
-    res = False
-
-    try:
-        # 2. Check, start or auto-provision Redroid container with proxy
-        redroid_inst = RedroidRepository.get_by_account_uid(uid)
-        if not redroid_inst:
-            console.print(f"[cyan]Account UID {uid} has no Redroid container. Auto-provisioning with proxy...[/cyan]")
-            redroid_inst = manager.create_instance(account_uid=uid, proxy_url=proxy_url, use_proxy=True)
-            AccountRepository.bind_container(uid, redroid_inst.container_id, redroid_inst.device_profile_id or "")
+    def _on_progress(evt: dict):
+        stage = evt.get("stage", "")
+        msg = evt.get("message", "")
+        if stage == "failed":
+            console.print(f"[bold red]{msg}[/bold red]")
+        elif stage == "completed":
+            console.print(f"[bold green]{msg}[/bold green]")
         else:
-            live_status = manager.get_live_docker_status(redroid_inst.container_name)
-            if live_status == "stopped":
-                console.print(f"[cyan]Container '{redroid_inst.container_name}' is stopped. Starting container & applying proxy...[/cyan]")
-                manager.start_instance(redroid_inst.container_name, proxy_url=proxy_url, use_proxy=True)
-            elif live_status == "not_found":
-                console.print(f"[yellow]Container '{redroid_inst.container_name}' not found on Docker. Auto-creating...[/yellow]")
-                redroid_inst = manager.create_instance(account_uid=uid, proxy_url=proxy_url, use_proxy=True)
-                AccountRepository.bind_container(uid, redroid_inst.container_id, redroid_inst.device_profile_id or "")
-            else:
-                console.print(f"[cyan]Container '{redroid_inst.container_name}' is already running.[/cyan]")
-                if proxy_url:
-                    try:
-                        ContainerProxyConfigurator.configure_proxy_for_container(redroid_inst.container_name, proxy_url)
-                    except Exception as pe:
-                        console.print(f"[dim yellow]Warning applying dynamic proxy: {pe}[/dim yellow]")
+            console.print(f"[cyan]{msg}[/cyan]")
 
-        # 3. Connect ADB and UIAutomator2
-        automator = BaseAutomator(adb_port=redroid_inst.adb_port)
-        if not automator.initialize():
-            console.print(f"[bold red]Failed to connect ADB/UIAutomator2 to port {redroid_inst.adb_port} for UID {uid}[/bold red]")
-            if str(action).lower().strip() in ["login", "fb_login"]:
-                record_login_result(uid, False, "ERROR", f"Failed to connect ADB/UIAutomator2 to port {redroid_inst.adb_port}")
-            return False
-
-        console.print(f"[bold cyan]Executing action '{action}' on UID {uid} (ADB Port {redroid_inst.adb_port})...[/bold cyan]")
-        res = FBActionRouter.dispatch(automator, acc, action_name=action, params=params)
-
-        # After login completes, delay ~10s then stop redroid container to prepare for next account login
-        if str(action).lower().strip() in ["login", "fb_login"]:
-            if res:
-                console.print(f"[bold green]✅ Login succeeded for UID {uid}. Waiting 10s before stopping Redroid container...[/bold green]")
-                time.sleep(10.0)
-            else:
-                console.print(f"[yellow]⚠️ Login ended with failure for UID {uid}. Waiting 3s before closing container...[/yellow]")
-                time.sleep(3.0)
-            auto_stop = True
-
-        if str(action).lower().strip() in [
-            "open_facebook_scrcpy",
-            "open_scrcpy",
-            "open_facebook",
-            "open_app",
-            "view_account",
-            "fb_scrcpy",
-            "fb_open_scrcpy",
-        ]:
-            console.print(f"[bold green]✔ Scrcpy window closed for UID {uid}. Auto-stopping container to proceed to next UID...[/bold green]")
-            auto_stop = True
-
-        if str(action).lower().strip() in ["check_login", "is_logged_in"]:
-            if res:
-                console.print(f"[bold green]✅ UID {uid}: Logged In (Live)[/bold green]")
-            else:
-                console.print(f"[bold yellow]⚠️ UID {uid}: Not Logged In / Checkpoint / Expired[/bold yellow]")
-            auto_stop = True
-
-        if str(action).lower().strip() in ["check_group_limit", "check_limit", "group_limit", "fb_check_limit"]:
-            if res:
-                console.print(f"[bold green]✅ UID {uid}: Group Access OK (Not Limited)[/bold green]")
-            else:
-                console.print(f"[bold yellow]⚠️ UID {uid}: Group Limited / Restricted / Identity Confirmation Required[/bold yellow]")
-            auto_stop = True
-
-    except Exception as e:
-        console.print(f"[bold red]Error executing action for UID {uid}: {e}[/bold red]")
-        if str(action).lower().strip() in ["login", "fb_login"]:
-            record_login_result(uid, False, "ERROR", f"Runner exception: {e}")
-        res = False
-
-    finally:
-        if automator:
-            try:
-                automator.close()
-            except Exception:
-                pass
-
-        if auto_stop and redroid_inst:
-            console.print(f"[yellow]Auto-stopping container '{redroid_inst.container_name}' for UID {uid}...[/yellow]")
-            manager.stop_instance(redroid_inst.container_name)
-
-        if proxy and proxy.id:
-            ProxyRepository.release_proxy_by_id(proxy.id)
-            console.print(f"[dim]Released proxy #{proxy.id} for UID {uid}.[/dim]")
-
-    return res
+    result = run_account_action(
+        uid=uid,
+        action=action,
+        params=params,
+        auto_stop=auto_stop,
+        on_progress=_on_progress,
+    )
+    return bool(result.get("success", False))
 
 
 import json

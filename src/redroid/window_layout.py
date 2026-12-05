@@ -79,6 +79,18 @@ def get_screen_resolution() -> Tuple[int, int]:
         except Exception:
             pass
 
+    # 3. Windows detection (Win32 GetSystemMetrics)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            w = int(user32.GetSystemMetrics(0))
+            h = int(user32.GetSystemMetrics(1))
+            if w > 0 and h > 0:
+                return (w, h)
+        except Exception as e:
+            logger.debug(f"Windows screen resolution check failed: {e}")
+
     # Default fallback
     return (1920, 1080)
 
@@ -217,5 +229,38 @@ def reposition_scrcpy_window(port: int, bounds: WindowBounds) -> bool:
                 return True
         except Exception:
             pass
+
+    # 3. Windows implementation (Win32 EnumWindows + MoveWindow)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            matched = []
+            port_str = str(port)
+
+            WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def _enum_cb(hwnd, _lparam):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value
+                if "Redroid" in title and port_str in title:
+                    matched.append(hwnd)
+                return True
+
+            user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+            for hwnd in matched:
+                user32.MoveWindow(hwnd, bounds.x, bounds.y, bounds.width, bounds.height, True)
+            if matched:
+                return True
+        except Exception as e:
+            logger.debug(f"Windows window reposition failed for port {port}: {e}")
 
     return False

@@ -3,7 +3,7 @@
 import sqlite3
 import logging
 from contextlib import contextmanager
-from src.core.constants import DB_PATH, DATA_DIR
+from src.core.constants import DB_PATH, DATA_DIR, DEFAULT_WATERMARK_LOGO
 
 logger = logging.getLogger(__name__)
 
@@ -180,18 +180,15 @@ def init_db(force: bool = False):
         );
         """)
 
-        # Insert default customizable settings if not exist
         default_settings = [
             ("gemini_api_key", ""),
             ("crm_server_url", "http://192.168.1.12:3000"),
             ("data_source", "crm"),
-            ("watermark_logo_path", "/Users/dinhbinhnguyen/Dev/my-manager.v1/assets/logos/logo_phone_number.png"),
+            ("watermark_logo_path", str(DEFAULT_WATERMARK_LOGO)),
             ("watermark_opacity", "0.75"),
             ("watermark_scale", "0.22"),
             ("contact_name", "Đ. Bình"),
             ("contact_phone", "0375 155 525"),
-            ("v1_db_path", "/Users/dinhbinhnguyen/Dev/my-manager.v1/bin/products.db"),
-            ("v1_image_dir", "/Users/dinhbinhnguyen/Dev/my-manager.v1/bin/products"),
             ("container", str(DATA_DIR / "containers")),
         ]
         for name, default_val in default_settings:
@@ -201,11 +198,4 @@ def init_db(force: bool = False):
             )
         _db_initialized = True
         logger.debug("Database tables initialized successfully.")
-
-
-# Auto-initialize database schema when module is loaded
-try:
-    init_db()
-except Exception as e:
-    logger.warning(f"Could not auto-initialize DB on import: {e}")
 

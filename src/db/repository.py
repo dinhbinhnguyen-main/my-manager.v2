@@ -134,6 +134,7 @@ class AccountRepository:
             cursor.execute("DELETE FROM accounts WHERE uid = ?", (acc.uid,))
             cursor.execute("DELETE FROM automation_jobs WHERE account_uid = ?", (acc.uid,))
             cursor.execute("DELETE FROM automation_tasks WHERE account_uid = ?", (acc.uid,))
+        return True
     @staticmethod
     def update_group_id(
         target_group_id: int,
@@ -171,6 +172,118 @@ class AccountRepository:
             else:
                 cursor.execute("UPDATE accounts SET group_id = ?, updated_at = CURRENT_TIMESTAMP", (target_group_id,))
                 return cursor.rowcount
+
+    @staticmethod
+    def search_paginated(
+        q: Optional[str] = None,
+        status: Optional[str] = None,
+        group_id: Optional[int] = None,
+        category: Optional[str] = None,
+        transaction_type: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Dict[str, Any]:
+        """Searches, filters, and paginates accounts."""
+        page = max(1, page)
+        page_size = max(1, min(500, page_size))
+        offset = (page - 1) * page_size
+
+        where = "WHERE 1=1"
+        params: List[Any] = []
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            where += " AND (uid LIKE ? OR username LIKE ? OR note LIKE ? OR email LIKE ?)"
+            params.extend([like, like, like, like])
+        if status and status.strip():
+            where += " AND status = ?"
+            params.append(status.strip())
+        if group_id is not None:
+            where += " AND group_id = ?"
+            params.append(group_id)
+        if category and category.strip():
+            where += " AND category = ?"
+            params.append(category.strip())
+        if transaction_type and transaction_type.strip():
+            where += " AND transaction_type = ?"
+            params.append(transaction_type.strip())
+
+        with get_db_cursor() as cursor:
+            cursor.execute(f"SELECT COUNT(*) as cnt FROM accounts {where}", tuple(params))
+            total = cursor.fetchone()["cnt"]
+
+            cursor.execute(
+                f"SELECT * FROM accounts {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                tuple(params + [page_size, offset]),
+            )
+            rows = cursor.fetchall()
+            return {
+                "items": [Account(**dict(row)) for row in rows],
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+            }
+
+    @staticmethod
+    def count_by_status() -> Dict[str, int]:
+        """Returns account counts grouped by status plus 'total'."""
+        counts: Dict[str, int] = {s.value: 0 for s in AccountStatus}
+        total = 0
+        with get_db_cursor() as cursor:
+            cursor.execute("SELECT status, COUNT(*) as cnt FROM accounts GROUP BY status")
+            for row in cursor.fetchall():
+                st = row["status"]
+                cnt = int(row["cnt"])
+                counts[st] = cnt
+                total += cnt
+        counts["total"] = total
+        return counts
+
+    @staticmethod
+    def bulk_import(
+        raw_text: str,
+        group_id: int = 0,
+        category: str = "real_estate",
+        transaction_type: str = "rental",
+        status: AccountStatus = AccountStatus.IDLE,
+    ) -> Dict[str, Any]:
+        """Imports accounts from newline-separated 'UID|PASS|2FA|EMAIL|EMAIL_PASS|NOTE' strings."""
+        imported = 0
+        skipped = 0
+        errors: List[str] = []
+
+        for idx, line in enumerate((raw_text or "").splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            parts = [p.strip() for p in stripped.split("|")]
+            if len(parts) < 2 or not parts[0] or not parts[1]:
+                skipped += 1
+                errors.append(f"Line {idx}: expected at least UID|PASS")
+                continue
+
+            uid = parts[0]
+            password = parts[1]
+            two_fa = parts[2] if len(parts) > 2 and parts[2] else None
+            email = parts[3] if len(parts) > 3 and parts[3] else None
+            email_password = parts[4] if len(parts) > 4 and parts[4] else None
+            note = parts[5] if len(parts) > 5 and parts[5] else None
+
+            acc = Account(
+                uid=uid,
+                password=password,
+                two_fa=two_fa,
+                email=email,
+                email_password=email_password,
+                status=status,
+                group_id=group_id,
+                category=category,
+                transaction_type=transaction_type,
+                note=note,
+            )
+            AccountRepository.add(acc)
+            imported += 1
+
+        return {"imported": imported, "skipped": skipped, "errors": errors}
 
 
 class DeviceProfileRepository:
@@ -401,9 +514,12 @@ class ProxyRepository:
                 )
 
     @staticmethod
-    def list_all() -> List[Proxy]:
+    def list_all(status: Optional[str] = None) -> List[Proxy]:
         with get_db_cursor() as cursor:
-            cursor.execute("SELECT * FROM proxies ORDER BY id ASC")
+            if status:
+                cursor.execute("SELECT * FROM proxies WHERE status = ? ORDER BY id ASC", (status,))
+            else:
+                cursor.execute("SELECT * FROM proxies ORDER BY id ASC")
             rows = cursor.fetchall()
             return [Proxy(**dict(row)) for row in rows]
 

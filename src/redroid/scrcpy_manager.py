@@ -2,6 +2,8 @@
 
 import os
 import re
+import sys
+import json
 import time
 import signal
 import logging
@@ -12,6 +14,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.table import Table
 
+from src.core.constants import get_adb_target
 from src.db.repository import RedroidRepository
 from src.redroid.manager import RedroidManager
 from src.redroid.window_layout import WindowBounds, calculate_scrcpy_layout, reposition_scrcpy_window
@@ -50,6 +53,44 @@ class ScrcpyManager:
     def get_running_scrcpy_pids(self) -> Dict[int, List[int]]:
         """Returns a mapping of {adb_port: [pid_1, pid_2, ...]} for active scrcpy processes."""
         port_to_pids: Dict[int, List[int]] = {}
+
+        if sys.platform == "win32":
+            # Include tracked active Popen instances first
+            for port, proc in list(self._active_processes.items()):
+                if proc.poll() is None and proc.pid:
+                    port_to_pids.setdefault(port, []).append(proc.pid)
+
+            try:
+                no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                ps_cmd = (
+                    "Get-CimInstance Win32_Process -Filter \"Name='scrcpy.exe'\" "
+                    "| Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+                )
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_cmd],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    creationflags=no_window,
+                )
+                raw = res.stdout.strip()
+                if res.returncode == 0 and raw:
+                    items = json.loads(raw)
+                    if isinstance(items, dict):
+                        items = [items]
+                    for item in items:
+                        pid = item.get("ProcessId")
+                        cmdline = item.get("CommandLine") or ""
+                        m = re.search(r"(?:\d{1,3}(?:\.\d{1,3}){3}|localhost):(\d+)", cmdline)
+                        if pid and m:
+                            port = int(m.group(1))
+                            pids = port_to_pids.setdefault(port, [])
+                            if int(pid) not in pids:
+                                pids.append(int(pid))
+            except Exception as e:
+                logger.error(f"Error checking running scrcpy processes on Windows: {e}")
+            return port_to_pids
+
         try:
             res = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True, timeout=2)
             for line in res.stdout.splitlines():
@@ -58,7 +99,7 @@ class ScrcpyManager:
                     if len(parts) >= 2 and parts[0].isdigit():
                         pid = int(parts[0])
                         cmdline = parts[1]
-                        m = re.search(r"(?:127\.0\.0\.1|localhost):(\d+)", cmdline)
+                        m = re.search(r"(?:\d{1,3}(?:\.\d{1,3}){3}|localhost):(\d+)", cmdline)
                         if m:
                             port = int(m.group(1))
                             port_to_pids.setdefault(port, []).append(pid)
@@ -85,7 +126,7 @@ class ScrcpyManager:
         # Ensure virtual keyboard is disabled
         self.hide_virtual_keyboard(adb_port)
 
-        adb_target = f"127.0.0.1:{adb_port}"
+        adb_target = get_adb_target(adb_port)
         # Connect ADB target with short timeout
         try:
             subprocess.run(["adb", "connect", adb_target], capture_output=True, timeout=2)
@@ -143,8 +184,7 @@ class ScrcpyManager:
             ])
 
         env = os.environ.copy()
-        import platform
-        if platform.system() != "Darwin" and ("DISPLAY" not in env or not env["DISPLAY"]):
+        if sys.platform.startswith("linux") and ("DISPLAY" not in env or not env["DISPLAY"]):
             env["DISPLAY"] = ":0"
 
         try:
@@ -154,14 +194,21 @@ class ScrcpyManager:
             log_file = logs_dir / f"scrcpy_{adb_port}.log"
             log_handle = open(log_file, "a")
 
+            popen_kwargs: Dict[str, Any] = {
+                "env": env,
+                "stdout": log_handle,
+                "stderr": log_handle,
+            }
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = (
+                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                )
+            else:
+                popen_kwargs["start_new_session"] = True
+
             # Launch detached GUI process
-            proc = subprocess.Popen(
-                cmd,
-                env=env,
-                stdout=log_handle,
-                stderr=log_handle,
-                preexec_fn=os.setpgrp,
-            )
+            proc = subprocess.Popen(cmd, **popen_kwargs)
             # Close handle in parent process to avoid file descriptor leakage (child process holds its own dup)
             log_handle.close()
             self._active_processes[adb_port] = proc
@@ -230,8 +277,23 @@ class ScrcpyManager:
             self._active_window_bounds.pop(adb_port, None)
 
     def get_host_clipboard(self) -> Optional[str]:
-        """Reads host clipboard using pbpaste (macOS) or xclip (Linux)."""
-        import sys
+        """Reads host clipboard using pbpaste (macOS), PowerShell (Windows), or xclip (Linux)."""
+        if sys.platform == "win32":
+            try:
+                no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", "Get-Clipboard"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                    creationflags=no_window,
+                )
+                if res.returncode == 0 and res.stdout:
+                    return res.stdout.rstrip("\r\n")
+            except Exception:
+                pass
+            return None
+
         if sys.platform == "darwin":
             try:
                 res = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=1)
@@ -265,9 +327,10 @@ class ScrcpyManager:
 
         try:
             import uiautomator2 as u2
-            d = u2.connect(f"127.0.0.1:{adb_port}")
+            adb_target = get_adb_target(adb_port)
+            d = u2.connect(adb_target)
             d.set_clipboard(text)
-            subprocess.run(["adb", "-s", f"127.0.0.1:{adb_port}", "shell", "input", "keyevent", "279"], capture_output=True, timeout=2)
+            subprocess.run(["adb", "-s", adb_target, "shell", "input", "keyevent", "279"], capture_output=True, timeout=2)
             logger.info(f"Successfully pasted text into Redroid (Port {adb_port}): {text[:50]}...")
             return True
         except Exception as e:
@@ -287,7 +350,16 @@ class ScrcpyManager:
         for pid in pids:
             try:
                 logger.info(f"Closing scrcpy process PID {pid} for port {adb_port}...")
-                os.kill(pid, signal.SIGTERM)
+                if sys.platform == "win32":
+                    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/T", "/F"],
+                        capture_output=True,
+                        timeout=3,
+                        creationflags=no_window,
+                    )
+                else:
+                    os.kill(pid, signal.SIGTERM)
                 killed += 1
             except ProcessLookupError:
                 pass

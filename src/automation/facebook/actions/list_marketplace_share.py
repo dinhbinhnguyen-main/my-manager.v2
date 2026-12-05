@@ -19,87 +19,12 @@ from src.core.models import Account, AccountStatus
 from src.db.repository import AccountRepository
 from src.automation.base_automator import BaseAutomator
 from src.automation.checkpoint_handler import CheckpointDetector
-from src.services.v1_bridge import V1DatabaseBridge
+from src.products import CRMProductService
 from src.ai.gemini_service import GeminiService
-from src.automation.facebook.actions.list_group_share import list_in_more_places, click_publish_or_done
+from src.diagnostics.ui_dumper import dump_error_view
+from src.automation.facebook.ui import list_in_more_places, click_publish_or_done, check_and_handle_gallery_retry
 
 logger = logging.getLogger(__name__)
-
-
-# ==============================================================================
-# UI DIAGNOSTIC DUMP HELPERS
-# ==============================================================================
-
-def dump_error_view(bot: BaseAutomator, account_uid: Optional[str] = None, step_name: str = "unknown_step"):
-    """
-    Automatically dumps UI hierarchy (XML, JSON, Screenshot) on error or missing anchor element.
-    Saved to: tests/dumps/errors/{safe_uid}_{safe_step}/
-    Also mirrors latest error dump to tests/dumps/latest/
-    """
-    try:
-        from tests.dump_view import parse_hierarchy_node
-
-        uid = str(account_uid or getattr(bot, "account_uid", None) or getattr(bot, "adb_port", "device"))
-        safe_uid = re.sub(r'[^\w\-_\.]', '_', uid)
-        safe_step = re.sub(r'[^\w\-_\.]', '_', str(step_name))
-
-        output_dir = Path("tests/dumps/errors") / f"{safe_uid}_{safe_step}"
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        latest_dir = Path("tests/dumps/latest")
-        latest_dir.mkdir(parents=True, exist_ok=True)
-
-        bot.log(f"📸 [ERROR DUMP] Missing anchor / error at [{step_name}]. Auto-dumping UI to {output_dir}...")
-
-        if not bot.d:
-            bot.log("⚠️ UIAutomator2 device is not connected, cannot dump screen.")
-            return
-
-        xml_dump = bot.d.dump_hierarchy()
-        xml_file = output_dir / "dumped_view.xml"
-        json_file = output_dir / "dumped_view.json"
-        png_file = output_dir / "dumped_screen.png"
-
-        with open(xml_file, "w", encoding="utf-8") as f:
-            f.write(xml_dump)
-
-        root = ET.fromstring(xml_dump)
-        elements = parse_hierarchy_node(root)
-
-        app_info = {}
-        try:
-            app_info = bot.d.app_current()
-        except Exception:
-            pass
-
-        with open(json_file, "w", encoding="utf-8") as f:
-            json.dump({
-                "adb_port": getattr(bot, "adb_port", None),
-                "account_uid": uid,
-                "failed_step": step_name,
-                "timestamp": time.strftime("%Y%m%d_%H%M%S"),
-                "current_app": app_info,
-                "total_elements": len(elements),
-                "elements": elements
-            }, f, ensure_ascii=False, indent=2)
-
-        try:
-            bot.d.screenshot(str(png_file))
-        except Exception as se:
-            bot.log(f"⚠️ Could not capture screenshot: {se}")
-
-        # Mirror to latest/
-        try:
-            shutil.copy2(xml_file, latest_dir / "dumped_view.xml")
-            shutil.copy2(json_file, latest_dir / "dumped_view.json")
-            if png_file.exists():
-                shutil.copy2(png_file, latest_dir / "dumped_screen.png")
-        except Exception:
-            pass
-
-        bot.log(f"💾 Successfully saved UI error diagnostics to: {output_dir}")
-    except Exception as dump_err:
-        logger.error(f"Error dumping diagnostics ({account_uid} - {step_name}): {dump_err}")
 
 
 # ==============================================================================
@@ -264,7 +189,6 @@ def step_3_add_photos(bot: BaseAutomator, photo_num: int = 1, timeout: int = 20)
 
     gallery_opened = False
     for attempt in range(5):
-        from src.automation.facebook.actions.list_group_share import check_and_handle_gallery_retry
         if check_and_handle_gallery_retry(bot):
             gallery_opened = True
             break
@@ -668,7 +592,7 @@ class FBMarketplaceShareAction:
         if hasattr(self.automator, "__dict__"):
             self.automator.account_uid = self.account.uid
         self.detector = CheckpointDetector(automator.device)
-        self.v1_bridge = V1DatabaseBridge()
+        self.v1_bridge = CRMProductService()
         self.ai_service = GeminiService()
 
     def execute_marketplace_pipeline(

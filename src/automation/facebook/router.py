@@ -5,7 +5,6 @@ from typing import Dict, Any, List, Optional
 from src.core.models import Account
 from src.automation.base_automator import BaseAutomator
 from src.automation.facebook.login import FBLoginAction
-from src.automation.facebook.warmup import FBWarmupAction
 from src.automation.facebook.marketplace import FBMarketplaceAction
 from src.automation.facebook.actions.discussion_group import FBDiscussionGroupAction
 from src.automation.facebook.actions.post_group import FBPostGroupAction

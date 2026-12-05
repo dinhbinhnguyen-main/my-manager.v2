@@ -4,7 +4,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from src.services.v1_bridge import V1DatabaseBridge
+from src.products import CRMProductService
 
 app = typer.Typer(help="Inspect real estate products from CRM Server (192.168.1.12) / DB.")
 console = Console()
@@ -15,7 +15,7 @@ def sync_crm(
     force: bool = typer.Option(True, "--force/--no-force", help="Force download latest snapshot from CRM server"),
 ):
     """Sync latest SQLite database snapshot from CRM server (192.168.1.12)."""
-    bridge = V1DatabaseBridge()
+    bridge = CRMProductService()
     console.print(f"[cyan]Connecting to CRM server at {bridge._crm_url}...[/cyan]")
     success = bridge.sync_crm_database(force=force)
     if success:
@@ -28,11 +28,11 @@ def sync_crm(
 def get_random_product(
     watermark: bool = typer.Option(True, "--watermark/--no-watermark", help="Prioritize watermarked images"),
 ):
-    """Get a random active selling real estate product from v1 DB."""
-    bridge = V1DatabaseBridge()
+    """Get a random active selling real estate product from CRM DB."""
+    bridge = CRMProductService()
     product = bridge.get_random_active_real_estate()
     if not product:
-        console.print("[bold red]No active real estate product found in v1 DB.[/bold red]")
+        console.print("[bold red]No active real estate product found in CRM DB.[/bold red]")
         return
 
     title, desc = bridge.format_product_summary(product)

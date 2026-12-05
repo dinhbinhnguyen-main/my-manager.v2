@@ -1,8 +1,14 @@
-"""TOTP helper re-exporting logic from src/utils/2fa.py."""
+"""TOTP 2FA generator helper."""
 
-import importlib
+import pyotp
 
-_two_fa_mod = importlib.import_module("src.utils.2fa")
-get_totp = _two_fa_mod.get_totp
+
+def get_totp(raw_secret: str) -> str:
+    """Computes current 6-digit TOTP code from a base32 secret string."""
+    clean_secret = str(raw_secret or "").replace(" ", "").strip().upper()
+    if not clean_secret:
+        raise ValueError("Secret key cannot be empty.")
+    return pyotp.TOTP(clean_secret).now()
+
 
 __all__ = ["get_totp"]

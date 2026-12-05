@@ -1,9 +1,0 @@
-[Desktop Entry]
-Categories=
-Comment=My Manager v2 - Redroid Multi-Account & Automation Desktop
-Exec=my-manager-v2-desktop
-StartupWMClass=my-manager-v2-desktop
-Icon=my-manager-v2-desktop
-Name=My Manager v2
-Terminal=false
-Type=Application

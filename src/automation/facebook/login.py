@@ -557,27 +557,28 @@ class FBLoginAction:
 
     def _dump_ui(self, tag: str = "login_dump") -> None:
         """Captures XML hierarchy and screenshot PNG for analysis/debugging."""
-        device_target = f"127.0.0.1:{self.automator.adb_port}"
+        from src.core.constants import DUMPS_DIR, get_adb_target
+
+        device_target = get_adb_target(self.automator.adb_port)
         try:
-            from tests.dump_view import dump_screen
+            from src.diagnostics.ui_dumper import dump_screen
             dump_screen(device_target=device_target, tag=tag)
             logger.info(f"UI dump completed successfully with tag '{tag}'")
         except Exception as e:
             logger.warning(f"dump_screen failed ({e}). Performing direct fallback dump...")
             try:
                 ts = time.strftime("%Y%m%d_%H%M%S")
-                dump_dir = os.path.join("tests", "dumps", f"{tag}_{ts}")
-                os.makedirs(dump_dir, exist_ok=True)
-                latest_dir = os.path.join("tests", "dumps", "latest")
-                os.makedirs(latest_dir, exist_ok=True)
+                dump_dir = DUMPS_DIR / f"{tag}_{ts}"
+                dump_dir.mkdir(parents=True, exist_ok=True)
+                latest_dir = DUMPS_DIR / "latest"
+                latest_dir.mkdir(parents=True, exist_ok=True)
 
                 if self.d:
                     xml = self.d.dump_hierarchy()
-                    for fpath in [os.path.join(dump_dir, "dumped_view.xml"), os.path.join(latest_dir, "dumped_view.xml")]:
-                        with open(fpath, "w", encoding="utf-8") as f:
-                            f.write(xml)
-                    for ppath in [os.path.join(dump_dir, "dumped_screen.png"), os.path.join(latest_dir, "dumped_screen.png")]:
-                        self.d.screenshot(ppath)
+                    for fpath in [dump_dir / "dumped_view.xml", latest_dir / "dumped_view.xml"]:
+                        fpath.write_text(xml, encoding="utf-8")
+                    for ppath in [dump_dir / "dumped_screen.png", latest_dir / "dumped_screen.png"]:
+                        self.d.screenshot(str(ppath))
                     logger.info(f"Direct fallback UI dump saved to {dump_dir}")
             except Exception as fe:
                 logger.error(f"Fallback UI dump failed: {fe}")

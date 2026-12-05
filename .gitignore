@@ -74,5 +74,15 @@ htmlcov/
 /logs/
 *.log
 *.apk
+/data/dumps/
 /tests/dumps
+
+# Tauri Desktop & Frontend (Node.js / Vite / Rust)
+node_modules/
+desktop/dist/
+desktop/.vite/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+*.tsbuildinfo
+
 

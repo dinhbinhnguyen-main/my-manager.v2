@@ -38,19 +38,29 @@ from src.db.database import init_db
 from src.db.repository import AccountRepository, ProxyRepository
 from src.core.models import ProxyStatus
 from src.core.constants import MAX_CONCURRENT_REDROID_CONTAINERS
-from src.services.v1_bridge import V1DatabaseBridge
+from src.products import CRMProductService
 from src.automation.daily_rotation import (
     parse_target_weekday,
     partition_accounts_by_weekday,
     WEEKDAY_LABELS,
 )
-from src.cli.run_cmd import _run_single_account, _parse_uids
+from src.automation.execution_service import run_account_action
 
 setup_logging()
 init_db()
 
 app = typer.Typer(help="Execute Facebook Single Listing by Property ID for targeted accounts")
 console = Console()
+
+
+def _parse_uids(uids: List[str]) -> List[str]:
+    parsed = []
+    for item in uids:
+        for u in str(item).split(","):
+            clean = re.sub(r"[\'\"\s]", "", u)
+            if clean and clean not in parsed:
+                parsed.append(clean)
+    return parsed
 
 
 @app.command()
@@ -70,7 +80,7 @@ def main(
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview plan and target property without running containers"),
 ):
     """Executes single_listing action with specific or random property ID for live accounts."""
-    bridge = V1DatabaseBridge()
+    bridge = CRMProductService()
     prop = None
     is_random_mode = False
 
@@ -216,7 +226,13 @@ def main(
                 "property_id": property_id if not is_random_mode else None,
                 "require_proxy": require_proxy,
             }
-            futures.append(executor.submit(_run_single_account, uid, "single_listing", acc_params, auto_stop))
+            futures.append(
+                executor.submit(
+                    lambda u=uid, p=acc_params: bool(
+                        run_account_action(uid=u, action="single_listing", params=p, auto_stop=auto_stop).get("success")
+                    )
+                )
+            )
         results = [f.result() for f in futures]
 
     success_count = sum(1 for r in results if r)

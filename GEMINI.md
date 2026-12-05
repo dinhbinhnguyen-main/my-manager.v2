@@ -12,7 +12,7 @@ Hệ thống được thiết kế nhằm thay thế hoàn toàn giải pháp t�
 - **Chống checkpoint & Trust Score cao**: Sử dụng trực tiếp ứng dụng Facebook Native Android (`com.facebook.katana` / `com.facebook.lite`) trên môi trường Android thật.
 - **Giả lập phần cứng trung thực (Hardware Fingerprint Spoofing)**: Mỗi tài khoản sở hữu một hồ sơ thiết bị độc lập (`build.prop`, Android ID, IMEI, MAC Address, Serial, độ phân giải màn hình, DPI).
 - **Cách ly mạng tuyệt đối theo container**: Từng instance Redroid được gắn cố định với một HTTP/SOCKS5 xoay thông qua cấu hình Android Global HTTP Proxy hoặc iptables/redsocks2.
-- **Tích hợp kho hàng & Gemini AI Content**: Tự động kết nối kho sản phẩm Bất Động Sản từ database của `my-manager.v1`, sử dụng **Google Gemini AI** để tái cấu trúc nội dung, giật tít, sinh hashtag, tự động đăng bài vào Marketplace và Group Facebook.
+- **Tích hợp kho hàng CRM & Gemini AI Content**: Đồng bộ dữ liệu Bất Động Sản trực tiếp từ `crm_server_url` (`src/products/`), đóng dấu watermark bằng Pillow và dùng **Google Gemini AI** tái cấu trúc nội dung đăng bài vào Marketplace và Group Facebook.
 
 ### 1.2. Tech Stack
 
@@ -22,7 +22,9 @@ Hệ thống được thiết kế nhằm thay thế hoàn toàn giải pháp t�
 | **Ảo hóa Android** | Docker + `redroid/redroid` (Android 11 / 12 ARM64 & x86_64) | Khởi chạy máy Android ảo nhẹ, hiệu năng cao |
 | **Giao tiếp thiết bị** | `adbutils` (ADB client), `uiautomator2` | Kết nối, điều khiển giao diện cảm ứng, tìm kiếm UI element |
 | **Giám sát trực quan** | `scrcpy` + AppleScript / X11 window layout | Trình chiếu và tự động sắp xếp cửa sổ màn hình Android theo lưới |
-| **Database & ORM** | SQLite 3 (WAL mode) + Pydantic v2 + SQLAlchemy (core) | Lưu trữ thông tin tài khoản, proxy, container, batch jobs |
+| **Desktop App** | Tauri v2 (Rust) + React 18 + Tailwind | Giao diện Desktop đa nền tảng, quản lý Sidecar & System Tray |
+| **API Sidecar** | FastAPI + Uvicorn + SSE (`EventSource`) | REST API (`/api/*`), `/api/ping`, stream log & trạng thái real-time |
+| **Database & Schema** | SQLite 3 (WAL mode) + Pydantic v2 | Lưu trữ thông tin tài khoản, proxy, container, batch jobs |
 | **Giao diện CLI** | `typer`, `click`, `rich` | Xây dựng CLI suite mạnh mẽ, bảng hiển thị màu sắc và thanh tiến trình |
 | **Bảo mật 2FA** | `pyotp` | Tự động sinh mã xác thực 2 bước (TOTP 6 số) khi đăng nhập |
 | **Trí tuệ nhân tạo** | Google Gemini API (gemini-pro / flash) | Viết lại nội dung bài đăng, sinh tiêu đề, đọc hiểu ảnh |
@@ -33,26 +35,34 @@ Hệ thống được thiết kế nhằm thay thế hoàn toàn giải pháp t�
 
 ```mermaid
 flowchart TD
-    subgraph UI_CLI ["1. Giao diện điều khiển (CLI & Entrypoint)"]
+    subgraph UI_CLI ["1. Giao diện điều khiển (Desktop App & CLI)"]
+        DESKTOP["Tauri v2 Desktop (desktop/src-tauri + React UI)"]
         CLI["main-cli.py / scripts/daily_rotation.py"]
-        Commands["account | redroid | proxy | automation | run | scrcpy | progress | dump | setting | product"]
+        API["FastAPI Sidecar (src/api/server.py :8765 + SSE)"]
+        DESKTOP --> API
     end
 
     subgraph ORCHESTRATION ["2. Tầng điều phối & lập lịch (Orchestration & Jobs)"]
-        Runner["JobRunner (ThreadPoolExecutor, Dynamic Concurrency Throttling)"]
+        Session["session_runner.py (Proxy Lease + Container + Cancel + Cleanup)"]
+        ExecSvc["execution_service.py / BackgroundTaskManager"]
+        Runner["JobRunner (Batch ThreadPoolExecutor + Cancel Event)"]
         DailyRot["DailyRotationScheduler (Phân bổ 7 nhóm theo 7 ngày)"]
         Evictor["LRU Container Evictor (Tối đa 2 macOS / 4 Linux container)"]
+        ExecSvc --> Session
+        Runner --> Session
     end
 
     subgraph AUTOMATION_ENGINE ["3. Tầng tự động hóa (Automation Engine)"]
         Router["FBActionRouter (Dispatching)"]
-        Actions["LoginAction | WarmupAction | SingleListing | GroupShare | MarketplaceShare | Discussion | Reel"]
+        FBUI["Shared FB UI (gallery_picker | listing_form | group_navigator)"]
+        Actions["Login | SingleListing | GroupShare | MarketplaceShare | Discussion | Reel | ScrollFeed"]
         BaseAuto["BaseAutomator (UIAutomator2 + Smart Sleeps + XPath Selector)"]
         CPHandler["FBCheckpointHandler (Phát hiện 282, 956, Upload ID, Video Selfie)"]
+        Actions --> FBUI
     end
 
     subgraph CONTAINER_VIRTUALIZATION ["4. Tầng ảo hóa thiết bị (Device & Container Virtualization)"]
-        DockerMgr["RedroidManager (Docker SDK, Khởi tạo container, Mount storage, Port mapping)"]
+        DockerMgr["RedroidManager + apk_installer + device_tweaks"]
         FpGen["DeviceProfileGenerator (Samsung Galaxy S22/S23, Xiaomi, Pixel templates)"]
         ProxyConf["ContainerProxyConfigurator (ADB Settings Global HTTP Proxy)"]
         ScrcpySuper["ScrcpyManager (Live Supervisor, Auto Tile Window Layout)"]
@@ -61,13 +71,15 @@ flowchart TD
     subgraph SERVICES_DATA ["5. Tầng dịch vụ mở rộng & Dữ liệu (Services & Data Access)"]
         ProxySvc["ProxyService (proxyxoay.shop API, Lease/Release Pool)"]
         GeminiSvc["GeminiService (Google Generative AI)"]
-        V1Bridge["V1Bridge (my-manager.v1 SQLite + Image Storage)"]
+        CRMProd["CRMProductService (crm_server_url -> crm_dev.db + Watermark)"]
+        UIDump["UIDumper (src/diagnostics/ui_dumper.py -> data/dumps/)"]
         RedisTrack["RedisTracker (Pub/Sub Live Events)"]
         Repos["Repositories (AccountRepo, ProxyRepo, JobRepo, RedroidRepo, SettingRepo)"]
         SQLiteDB[("SQLite WAL: data/manager.db")]
     end
 
-    UI_CLI --> ORCHESTRATION
+    API --> ORCHESTRATION
+    CLI --> ORCHESTRATION
     ORCHESTRATION --> AUTOMATION_ENGINE
     ORCHESTRATION --> SERVICES_DATA
     AUTOMATION_ENGINE --> CONTAINER_VIRTUALIZATION
@@ -83,92 +95,76 @@ flowchart TD
 ```
 my-manager.v2/
 ├── main-cli.py                   # Entrypoint CLI chính của toàn bộ hệ thống
+├── pyproject.toml                # Cấu hình dự án, pytest & ruff
 ├── redroid.yaml                  # Cấu hình máy ảo Lima / VZ Ubuntu VM chạy Redroid trên macOS
 ├── requirements.txt              # Danh sách thư viện và dependencies Python
 ├── README.md                     # Tài liệu tổng quan dự án
-├── CLIDOCS.md                    # Cẩm nang chi tiết toàn bộ lệnh CLI
-├── CLITESTS.md                   # Hướng dẫn test nhanh từng action qua CLI
-├── data/                         # Thư mục chứa dữ liệu runtime
+├── docs/                         # Tài liệu hướng dẫn tập trung
+│   ├── CLIDOCS.md                # Cẩm nang chi tiết toàn bộ lệnh CLI
+│   ├── CLITESTS.md               # Hướng dẫn test nhanh từng action qua CLI
+│   ├── DESKTOP_BUILD.md          # Hướng dẫn cài đặt & đóng gói Desktop App
+│   └── SPEC.md                   # Đặc tả kiến trúc Desktop App & Sidecar API
+├── data/                         # Thư mục chứa dữ liệu runtime (gitignored)
 │   ├── apks/                     # Chứa APK cài đặt (facebook.apk)
 │   ├── containers/               # Mount volume data của từng container: <uid>/
-│   ├── logs/                     # Log tạm thời, screenshot lỗi (current_screen.png)
+│   ├── crm_images/               # Ảnh sản phẩm CRM & ảnh đã đóng watermark
+│   ├── crm_dev.db                # Snapshot SQLite đồng bộ từ crm_server_url
+│   ├── dumps/                    # Dữ liệu dump UI & ảnh chụp lỗi (XML/JSON/PNG)
+│   ├── logos/                    # Logo mặc định cho watermark
 │   └── manager.db                # SQLite database chính của my-manager.v2
-├── logs/                         # File log hệ thống và kết quả đăng nhập
+├── logs/                         # File log hệ thống, sidecar và kết quả đăng nhập
 │   ├── manager.log               # Log ghi nhận hoạt động chung
+│   ├── sidecar.log               # Stdout/stderr của FastAPI Sidecar
 │   ├── login_results.log         # Lịch sử chi tiết quá trình đăng nhập
 │   └── login_results.json        # Snapshot JSON trạng thái đăng nhập gần nhất
-├── scripts/                      # Kịch bản thực thi độc lập (Cronjob / Automation scripts)
-│   ├── daily_rotation.py         # Kịch bản xoay vòng tài khoản 7 ngày độc lập cho crontab
-│   └── sync_docker_and_v1.py     # Script đồng bộ & tái cấu trúc database từ Docker containers và v1 DB
-├── tests/                        # Bộ kiểm thử Unit Tests và công cụ chẩn đoán UI
-│   ├── dump_view.py              # Tool chụp màn hình, trích xuất cây UI XML & JSON selector
-│   ├── dumps/                    # Dữ liệu dump giao diện qua từng bước automation
-│   ├── test_action_router_resilience.py  # Test tính bền vững khi action_name None/lỗi
-│   ├── test_check_login.py       # Test luồng nhận diện trạng thái login
-│   ├── test_gallery_retry.py     # Test hành vi tương tác ảnh & đóng popup che khuất
-│   ├── test_login_action.py      # Test luồng đăng nhập, xử lý 2FA TOTP và checkpoint
-│   ├── test_open_facebook_scrcpy.py      # Test khởi chạy app và mở scrcpy
-│   ├── test_redroid_eviction.py  # Test cơ chế giải phóng container cũ (LRU)
-│   ├── test_redroid_install.py   # Test cơ chế kiểm tra & cài đặt APK Facebook
-│   ├── test_reel_interactions.py # Test tương tác Reels (like, comment, share, save)
-│   └── test_window_layout.py     # Test thuật toán chia lưới cửa sổ Scrcpy
+├── desktop/                      # Ứng dụng Desktop (Tauri v2 + React 18 + Vite)
+│   ├── src/                      # Giao diện React (Pages, Components, SSE & API hooks)
+│   └── src-tauri/                # Rust shell (Sidecar supervisor, System Tray, Host tools)
+├── scripts/                      # Kịch bản thực thi độc lập
+│   ├── daily_rotation.py         # Kịch bản xoay vòng tài khoản 7 ngày cho crontab
+│   ├── run_group_scrcpy.py       # Chạy Scrcpy theo nhóm xoay vòng (gọi execution_service)
+│   ├── run_single_listing.py     # Chạy single_listing theo Property ID hoặc random CRM
+│   └── sync_docker_containers.py # Script đối soát & tái cấu trúc DB từ Docker containers
+├── tests/                        # Bộ kiểm thử Unit & Integration Tests
+│   ├── fixtures/                 # Dữ liệu XML mẫu dùng cho unit tests
+│   └── test_*.py                 # Các file kiểm thử tự động (pytest / unittest)
 └── src/                          # Mã nguồn chính của dự án
     ├── __init__.py
-    ├── core/                     # Lõi hệ thống: cấu hình, models, giả lập vân tay
-    │   ├── constants.py          # Hằng số toàn cục, đường dẫn, port mặc định, giới hạn container
-    │   ├── device_templates.py   # Danh sách template mẫu phần cứng (Samsung, Xiaomi, Pixel, v.v.)
-    │   ├── fingerprint.py        # Logic sinh DeviceProfile ngẫu nhiên, xuất biến `build.prop`
-    │   ├── logger.py             # Cấu hình logging màu sắc (Rich & Standard Logger)
-    │   └── models.py             # Pydantic models: Account, Proxy, RedroidInstance, AutomationJob
-    ├── db/                       # Cơ sở dữ liệu SQLite & Data Access Layer
-    │   ├── database.py           # Khởi tạo kết nối WAL mode, auto migration, bảng biểu
-    │   └── repository.py         # Repository pattern: thao tác CRUD cho từng model
-    ├── redroid/                  # Điều khiển Container Docker & Giao diện Scrcpy
-    │   ├── manager.py            # Khởi tạo, dừng, xóa Docker container, LRU auto eviction
+    ├── core/                     # Lõi hệ thống: constants, device_templates, fingerprint, logger, models
+    ├── db/                       # SQLite WAL connection & repositories
+    ├── diagnostics/              # Công cụ dump màn hình, XML & error snapshots (`ui_dumper.py`)
+    ├── redroid/                  # Điều khiển Container Docker & Scrcpy
+    │   ├── manager.py            # Vòng đời Docker container, port allocation, LRU eviction
+    │   ├── apk_installer.py      # Đọc manifest APK & cài đặt APK đơn/hàng loạt
+    │   ├── device_tweaks.py      # Post-boot fingerprint, tắt animation, bàn phím ảo, quyền app
     │   ├── proxy_configurator.py # Thiết lập Android Global Proxy qua lệnh ADB
-    │   ├── scrcpy_manager.py     # Process supervisor tự mở/đóng cửa sổ Scrcpy, ẩn phím ảo
-    │   └── window_layout.py      # Thuật toán tính toán toạ độ và dàn lưới cửa sổ Scrcpy trên màn hình
-    ├── proxy/                    # Quản lý proxy xoay
-    │   └── service.py            # Tích hợp API proxyxoay.shop, parse IP:PORT:USER:PASS, xoay IP
-    ├── ai/                       # Trí tuệ nhân tạo (Google Gemini AI)
-    │   ├── gemini_service.py     # Gọi Gemini API để phân tích hoặc viết lại bài đăng
-    │   └── prompt_helper.py      # Mẫu prompt chuyên biệt cho BĐS: Cho thuê, Bán, Sang nhượng
-    ├── services/                 # Cầu nối dữ liệu ngoại vi & theo dõi tiến trình
-    │   ├── v1_bridge.py          # Đọc dữ liệu sản phẩm, bài viết và kho ảnh từ `my-manager.v1`
-    │   └── redis_tracker.py      # Phát Pub/Sub event qua Redis phục vụ theo dõi đa terminal
-    ├── utils/                    # Các tiện ích bổ trợ
-    │   ├── 2fa.py                # Wrapper trích xuất mã xác thực hai lớp
-    │   └── totp.py               # Thuật toán tính toán mã TOTP thời gian thực
+    │   ├── scrcpy_manager.py     # Process supervisor tự mở/đóng cửa sổ Scrcpy
+    │   └── window_layout.py      # Thuật toán dàn lưới cửa sổ Scrcpy trên màn hình
+    ├── products/                 # Đồng bộ CRM & xử lý nội dung BĐS
+    │   ├── crm_service.py        # Đồng bộ crm_server_url -> crm_dev.db & tải ảnh
+    │   ├── formatter.py          # Chuẩn hóa địa chỉ, danh mục BĐS & format bài đăng
+    │   └── watermark.py          # Đóng dấu logo & thông tin liên hệ lên ảnh (Pillow)
+    ├── proxy/                    # Quản lý proxy xoay (`service.py`)
+    ├── ai/                       # Trí tuệ nhân tạo (`gemini_service.py`, `prompt_helper.py`)
+    ├── services/                 # `redis_tracker.py` & shim tương thích `v1_bridge.py`
+    ├── utils/                    # Tiện ích TOTP 2FA (`totp.py`)
+    ├── api/                      # FastAPI Sidecar (`server.py`, `events.py` SSE, `routes/*`)
     ├── automation/               # Động cơ tự động hóa kịch bản
-    │   ├── adb_client.py         # Wrapper thao tác ADB (push file, broadcast scan gallery, shell)
-    │   ├── base_automator.py     # Lớp nền UIAutomator2: click, swipe, scroll, gõ phím, chụp ảnh
-    │   ├── checkpoint_handler.py # Bộ nhận diện màn hình Checkpoint/Khóa tài khoản
-    │   ├── job_runner.py         # Thực thi batch scenario, quản lý luồng song song theo proxy
-    │   ├── daily_rotation.py     # Lập lịch xoay vòng tài khoản 7 ngày trong tuần
-    │   └── facebook/             # Kịch bản tự động hóa Facebook
+    │   ├── adb_client.py
+    │   ├── base_automator.py
+    │   ├── checkpoint_handler.py
+    │   ├── session_runner.py     # Lõi điều phối thống nhất: Proxy + Container + Cancel + Cleanup
+    │   ├── execution_service.py  # Thực thi Quick-Run & Scrcpy Queue
+    │   ├── task_manager.py       # Quản lý background runs & ring-buffer lịch sử
+    │   ├── job_runner.py         # Thực thi batch scenario có hỗ trợ hủy từ UI
+    │   ├── daily_rotation.py     # Lập lịch xoay vòng tài khoản 7 ngày
+    │   └── facebook/
     │       ├── router.py         # Bộ định tuyến action (`FBActionRouter`, `execute_action`)
     │       ├── login.py          # Kịch bản đăng nhập, vượt 2FA, lưu session
-    │       ├── warmup.py         # Kịch bản lướt bảng tin đơn giản
     │       ├── marketplace.py    # Kịch bản đăng Marketplace cơ bản
-    │       └── actions/          # Các Action nghiệp vụ chuyên sâu:
-    │           ├── discussion_group.py      # Đăng bài viết dạng thảo luận vào Group
-    │           ├── join_group.py            # Tìm kiếm từ khóa và xin vào nhóm Facebook
-    │           ├── list_group_share.py      # Đăng niêm yết bán vào nhóm và share chéo N nhóm
-    │           ├── list_marketplace_share.py# Đăng bài lên Marketplace và share chéo N nhóm
-    │           ├── open_facebook_scrcpy.py  # Mở app Facebook và giữ cửa sổ Scrcpy cho người dùng thao tác
-    │           ├── post_group.py            # Đăng bài lên nhóm kèm nội dung và ảnh
-    │           ├── reel_interactions.py     # Xem Reels, like, comment, share, save clip
-    │           ├── scroll_feed.py           # Lướt Feed tự nhiên, giả lập human delay, thả like
-    │           └── single_listing.py        # Đăng thông minh lần lượt qua N nhóm (tự nhận diện Buy/Sell hoặc Thảo luận)
+    │       ├── ui/               # Thư viện UI dùng chung: `gallery_picker.py`, `listing_form.py`, `group_navigator.py`
+    │       └── actions/          # Các action nghiệp vụ chuyên sâu
     └── cli/                      # Tầng giao diện dòng lệnh (Typer CLI subcommands)
-        ├── account_cmd.py        # Lệnh `python main-cli.py account`
-        ├── redroid_cmd.py        # Lệnh `python main-cli.py redroid` & `scrcpy`
-        ├── proxy_cmd.py          # Lệnh `python main-cli.py proxy`
-        ├── automation_cmd.py     # Lệnh `python main-cli.py automation`, `progress`, `actions`
-        ├── run_cmd.py            # Lệnh `python main-cli.py run`
-        ├── setting_cmd.py        # Lệnh `python main-cli.py setting`
-        └── product_cmd.py        # Lệnh `python main-cli.py product`
-```
 
 ---
 
@@ -220,7 +216,7 @@ pip install -r requirements.txt
   1. Kiểm tra trạng thái đăng nhập/checkpoint.
   2. Bơm delay ngẫu nhiên (`smart_sleep`) tránh phát hiện bot.
   3. Xử lý selector mềm dẻo (tìm theo XPath, Resource-ID, Content-Desc, Text tương đối).
-  4. Bắt lỗi không làm crash luồng chính; tự động dump màn hình lỗi vào `tests/dumps/` khi gặp sự cố.
+  4. Bắt lỗi không làm crash luồng chính; tự động dump màn hình lỗi vào `data/dumps/` khi gặp sự cố.
 - **Dọn dẹp tài nguyên (Resource Lease/Release Cycle)**:
   - Khi bắt đầu một Job: Thuê Proxy (chuyển trạng thái sang `working`) -> Khởi chạy container -> Thực thi action.
   - Khi hoàn thành hoặc gặp ngoại lệ (trong khối `finally`): Giải phóng Proxy về `available` -> Tự động tắt container nếu có cờ `--auto-stop`.
@@ -234,7 +230,7 @@ Hệ thống đã tích hợp sẵn các cơ chế tối ưu hiệu năng chuyê
 5. **Tối ưu hóa UIAutomator2**: Gộp các mẫu Regex kiểm tra tooltip popup thành 1 mẫu biểu thức duy nhất trong `dismiss_listing_tooltip_popups`, giảm số lượt dump XML từ 14 lần xuống còn 2 lần. Tăng chu kỳ background watcher lên 5.0s tránh nghẽn RPC.
 6. **Tối ưu bộ nhớ đệm SQLite**: Bổ sung `PRAGMA synchronous=NORMAL;`, `PRAGMA temp_store=MEMORY;`, `PRAGMA cache_size=-64000;` (64MB RAM cache).
 7. **Tùy chọn GPU Host trên Linux**: Hỗ trợ kích hoạt tăng tốc phần cứng thông qua biến môi trường `REDROID_GPU_MODE=host` gắn trực tiếp `--device /dev/dri`.
-8. **Đồng bộ dữ liệu đa nền tảng**: Kịch bản `scripts/sync_docker_and_v1.py` tự động nhận diện đường dẫn CSDL v1 trên cả macOS và Linux để tái cấu trúc `data/manager.db`.
+8. **Đồng bộ dữ liệu Docker**: Kịch bản `scripts/sync_docker_containers.py` đối soát container Redroid đang có trong Docker để tái cấu trúc `data/manager.db`.
 
 ---
 
@@ -248,9 +244,8 @@ python main-cli.py setting list
 # Đặt API Key của Google Gemini AI
 python main-cli.py setting set gemini_api_key "AIzaSy..."
 
-# Đặt đường dẫn CSDL và kho ảnh của hệ thống v1 (nếu dùng chung)
-python main-cli.py setting set v1_db_path "/home/dinhbinhnguyen/Devs/my-manager.v1/bin/products.db"
-python main-cli.py setting set v1_image_dir "/home/dinhbinhnguyen/Devs/my-manager.v1/bin/images"
+# Đặt URL máy chủ CRM đồng bộ sản phẩm
+python main-cli.py setting set crm_server_url "http://192.168.1.12:3000"
 ```
 
 ### 4.2. Quản lý Tài khoản Facebook (`account`)
@@ -387,23 +382,23 @@ python main-cli.py run daily-rotation --concurrency 1
 python main-cli.py dump --port 5555 --tag "debug_step_login"
 python main-cli.py dump --uid "61599900011122"
 
-# Kết quả xuất ra tại tests/dumps/<tag>_<timestamp>/:
+# Kết quả xuất ra tại data/dumps/<tag>_<timestamp>/:
 # - dumped_screen.png: Ảnh chụp màn hình
 # - dumped_view.xml: Cây phân cấp UI gốc từ UIAutomator2
 # - dumped_view.json: Danh sách interactive elements kèm toạ độ và suggested selector
 ```
 
-### 4.10. Chạy Kiểm thử Unit Tests
-Dự án sử dụng Python `unittest` chuẩn:
+### 4.10. Chạy Kiểm thử Unit Tests & Build Desktop
 ```bash
-# Chạy toàn bộ các bài test
-python -m unittest discover -s tests -p 'test_*.py'
+# Chạy toàn bộ bộ test (cấu hình sẵn testpaths trong pyproject.toml)
+python -m pytest
 
 # Chạy riêng từng file test
-python -m unittest tests/test_login_action.py
-python -m unittest tests/test_action_router_resilience.py
-python -m unittest tests/test_redroid_eviction.py
-python -m unittest tests/test_window_layout.py
+python -m pytest tests/test_login_action.py
+python -m pytest tests/test_api_and_task_manager.py
+
+# Build frontend & kiểm tra Tauri desktop
+cd desktop && npm run build && cd src-tauri && cargo check
 ```
 
 ---
@@ -534,7 +529,7 @@ Quản lý các công việc chạy theo batch, theo dõi tiến độ chi tiế
 #### 6. Bảng `settings` (Cấu hình hệ thống)
 Cấu hình dạng Key-Value cho phép thay đổi linh hoạt không cần sửa code.
 - `id`: Khóa chính.
-- `name`: Tên cài đặt duy nhất (`gemini_api_key`, `v1_db_path`, `v1_image_dir`, `container`).
+- `name`: Tên cài đặt duy nhất (`gemini_api_key`, `crm_server_url`, `redroid_adb_host`, `container`, `contact_name`, `contact_phone`).
 - `value`: Giá trị cài đặt.
 - `created_at`, `updated_at`: Dấu thời gian.
 

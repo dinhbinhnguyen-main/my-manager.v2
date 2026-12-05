@@ -15,37 +15,37 @@ Operational logic:
   - All accounts belonging to the remaining 6 groups run 'scroll_feed' (news feed warm-up and interaction).
 """
 
-import re
-import json
-import time
 import logging
-from datetime import datetime
+import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Dict, Any, Optional, Tuple
-from rich.console import Console
-from rich.table import Table
-from rich.panel import Panel
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from src.core.models import Account, AccountStatus, AutomationJob, JobStatus
-from src.db.repository import AccountRepository, AutomationJobRepository
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from src.core.models import Account
+from src.db.repository import AccountRepository
 
 logger = logging.getLogger(__name__)
 console = Console()
 
 WEEKDAY_LABELS = {
-    0: ("Thứ 2", "Monday"),
-    1: ("Thứ 3", "Tuesday"),
-    2: ("Thứ 4", "Wednesday"),
-    3: ("Thứ 5", "Thursday"),
-    4: ("Thứ 6", "Friday"),
-    5: ("Thứ 7", "Saturday"),
-    6: ("Chủ Nhật", "Sunday"),
+    0: "Monday",
+    1: "Tuesday",
+    2: "Wednesday",
+    3: "Thursday",
+    4: "Friday",
+    5: "Saturday",
+    6: "Sunday",
 }
 
 
 def parse_target_weekday(target_input: Optional[Any] = None) -> int:
     """
-    Parses user input into standard Python weekday integer (0 = Monday / Thứ 2 ... 6 = Sunday / CN).
+    Parses user input into standard Python weekday integer (0 = Monday ... 6 = Sunday).
     If target_input is None or empty, returns current local day of the week.
     """
     if target_input is None or str(target_input).strip() == "":
@@ -133,60 +133,62 @@ def get_daily_rotation_plan(
         if d != day_idx:
             feed_accs.extend(accs)
 
-    day_name_vi, day_name_en = WEEKDAY_LABELS.get(day_idx, ("Không xác định", "Unknown"))
+    day_name = WEEKDAY_LABELS.get(day_idx, "Unknown")
 
     return {
         "group_id": group_id,
         "target_day_idx": day_idx,
-        "target_day_name": f"{day_name_vi} ({day_name_en})",
-        "day_vi": day_name_vi,
-        "day_en": day_name_en,
+        "target_weekday": day_idx,
+        "target_day_name": day_name,
+        "weekday_label": day_name,
+        "day_en": day_name,
         "total_accounts": sum(len(b) for b in buckets.values()),
         "listing_accounts": listing_accs,
         "feed_accounts": feed_accs,
+        "warmup_accounts": feed_accs,
         "buckets": buckets,
     }
 
 
 def print_rotation_plan_table(plan: Dict[str, Any]):
-    """Renders a beautiful Rich table summarizing the 7-day partition and today's execution plan."""
+    """Renders a Rich table summarizing the 7-day partition and today's execution plan."""
     day_idx = plan["target_day_idx"]
     day_name = plan["target_day_name"]
     buckets = plan["buckets"]
     total = plan["total_accounts"]
     group_id = plan.get("group_id", 0)
 
-    table = Table(title=f"📅 Phân Bổ 7 Nhóm Tài Khoản Theo Thứ (Group: {group_id} | Hôm nay: {day_name})", show_lines=True)
-    table.add_column("Thứ", justify="center", style="bold cyan")
-    table.add_column("Tên Ngày", style="white")
-    table.add_column("Số Lượng Nick", justify="right", style="green")
-    table.add_column("Hành Động Hôm Nay", justify="center")
-    table.add_column("Mẫu UIDs (Top 3)", style="dim")
+    table = Table(title=f"📅 7-Day Account Rotation Schedule (Group: {group_id} | Today: {day_name})", show_lines=True)
+    table.add_column("Index", justify="center", style="bold cyan")
+    table.add_column("Day", style="white")
+    table.add_column("Accounts", justify="right", style="green")
+    table.add_column("Today's Action", justify="center")
+    table.add_column("Sample UIDs (Top 3)", style="dim")
 
     for i in range(7):
-        vi, en = WEEKDAY_LABELS[i]
+        en = WEEKDAY_LABELS[i]
         count = len(buckets[i])
         sample_uids = ", ".join([a.uid for a in buckets[i][:3]])
         if len(buckets[i]) > 3:
             sample_uids += f" (+{len(buckets[i]) - 3})"
 
         if i == day_idx:
-            day_cell = f"[bold green]▶ {vi}[/bold green]"
+            day_cell = f"[bold green]▶ {en}[/bold green]"
             action_cell = "[bold red]🔥 SINGLE_LISTING[/bold red]"
         else:
-            day_cell = vi
+            day_cell = en
             action_cell = "[cyan]🔄 SCROLL_FEED[/cyan]"
 
-        table.add_row(day_cell, en, str(count), action_cell, sample_uids)
+        table.add_row(str(i), day_cell, str(count), action_cell, sample_uids)
 
     console.print(table)
 
     summary_panel = Panel(
-        f"[bold white]Tổng số tài khoản (group_id = {group_id}):[/bold white] [bold cyan]{total}[/bold cyan]\n"
-        f"[bold red]✦ Chạy single_listing:[/bold red] [bold red]{len(plan['listing_accounts'])}[/bold red] nick ({day_name})\n"
-        f"[bold cyan]✦ Chạy scroll_feed:[/bold cyan] [bold cyan]{len(plan['feed_accounts'])}[/bold cyan] nick (6 nhóm ngày còn lại)\n"
-        f"[dim]Chiến lược xoay vòng: Mỗi nick đăng bài 1 ngày/tuần, 6 ngày còn lại lướt feed tương tác giữ trust & hạn chế checkpoint.[/dim]",
-        title="🎯 Kế Hoạch Chạy Hôm Nay",
+        f"[bold white]Total accounts (group_id = {group_id}):[/bold white] [bold cyan]{total}[/bold cyan]\n"
+        f"[bold red]✦ Run single_listing:[/bold red] [bold red]{len(plan['listing_accounts'])}[/bold red] accounts ({day_name})\n"
+        f"[bold cyan]✦ Run scroll_feed:[/bold cyan] [bold cyan]{len(plan['feed_accounts'])}[/bold cyan] accounts (remaining 6 days)\n"
+        f"[dim]Rotation strategy: Each account posts 1 day/week and scrolls feed the other 6 days to maintain trust & reduce checkpoints.[/dim]",
+        title="🎯 Today's Execution Plan",
         style="bright_blue",
     )
     console.print(summary_panel)
@@ -201,48 +203,53 @@ def execute_daily_rotation(
     scroll_feed_swipes: int = 20,
     dry_run: bool = False,
     only_action: Optional[str] = None,  # 'listing' or 'feed' or None (both)
-):
-    """
-    Executes the daily rotation scenario directly:
-    - Runs 'single_listing' for accounts assigned to target_day
-    - Runs 'scroll_feed' for accounts assigned to the other 6 days
-    - Concurrently runs accounts with dynamic proxy acquisition and auto-stop container.
-    """
-    from src.cli.run_cmd import _run_single_account
+    listing_only: Optional[bool] = None,
+    threads: Optional[int] = None,
+    property_id: Optional[str] = None,
+    use_ai: bool = True,
+    cancel_event: Optional[threading.Event] = None,
+    on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
+    """Executes daily rotation ('single_listing' on target day, 'scroll_feed' on other 6 days)."""
+    from src.automation.execution_service import run_account_action
+
+    if threads is not None:
+        concurrency = threads
+    if listing_only is True and only_action is None:
+        only_action = "listing"
 
     plan = get_daily_rotation_plan(group_id=group_id, target_day=target_day, status_filter=status_filter)
     print_rotation_plan_table(plan)
 
     if dry_run:
         console.print("[yellow]🔍 [DRY RUN] Preview mode: No actions will be executed on devices/containers.[/yellow]")
-        return
+        return {"total": 0, "completed": 0, "failed": 0, "dry_run": True}
 
     listing_accs = plan["listing_accounts"]
     feed_accs = plan["feed_accounts"]
-
     tasks: List[Tuple[str, str, Dict[str, Any]]] = []
 
-    # 1. Prepare listing tasks
     if only_action in [None, "listing", "single_listing"]:
         for acc in listing_accs:
-            params = {
+            params: Dict[str, Any] = {
                 "group_count": single_listing_group_count,
                 "transaction_type": acc.transaction_type or "rental",
-                "use_ai": True,
+                "use_ai": use_ai,
                 "use_v1_product": True,
             }
+            if property_id:
+                params["property_id"] = property_id
             tasks.append((acc.uid, "single_listing", params))
 
-    # 2. Prepare scroll_feed tasks
     if only_action in [None, "feed", "scroll_feed"]:
         for acc in feed_accs:
-            params = {
-                "max_swipes": scroll_feed_swipes,
-                "min_delay": 3.0,
-                "max_delay": 8.0,
-                "max_likes": 1,
-            }
-            tasks.append((acc.uid, "scroll_feed", params))
+            tasks.append(
+                (
+                    acc.uid,
+                    "scroll_feed",
+                    {"max_swipes": scroll_feed_swipes, "min_delay": 3.0, "max_delay": 8.0, "max_likes": 1},
+                )
+            )
 
     console.print(
         f"\n[bold green]🚀 Starting execution of {len(tasks)} tasks "
@@ -250,12 +257,37 @@ def execute_daily_rotation(
         f"with Concurrency = {concurrency}...[/bold green]"
     )
 
+    lock = threading.Lock()
+    stats: Dict[str, Any] = {"total": len(tasks), "completed": 0, "failed": 0, "active_uids": []}
+    if on_progress:
+        on_progress(dict(stats))
+
+    def _run_one(uid: str, act: str, params: Dict[str, Any]) -> bool:
+        if cancel_event and cancel_event.is_set():
+            return False
+        with lock:
+            stats["active_uids"].append(uid)
+            if on_progress:
+                on_progress(dict(stats))
+        res = run_account_action(
+            uid=uid,
+            action=act,
+            params=params,
+            auto_stop=True,
+            cancel_event=cancel_event,
+        )
+        ok = bool(res.get("success"))
+        with lock:
+            if uid in stats["active_uids"]:
+                stats["active_uids"].remove(uid)
+            stats["completed" if ok else "failed"] += 1
+            if on_progress:
+                on_progress(dict(stats))
+        return ok
+
     if concurrency > 1:
         with ThreadPoolExecutor(max_workers=concurrency) as executor:
-            futures = [
-                executor.submit(_run_single_account, uid, act, params, True)
-                for (uid, act, params) in tasks
-            ]
+            futures = [executor.submit(_run_one, uid, act, params) for (uid, act, params) in tasks]
             for f in futures:
                 try:
                     f.result()
@@ -263,7 +295,10 @@ def execute_daily_rotation(
                     console.print(f"[bold red]Error running task: {e}[/bold red]")
     else:
         for idx, (uid, act, params) in enumerate(tasks, 1):
+            if cancel_event and cancel_event.is_set():
+                break
             console.print(f"\n[bold cyan]━━━━━━━━━━━━━ [{idx}/{len(tasks)}] UID: {uid} | Action: {act.upper()} ━━━━━━━━━━━━━[/bold cyan]")
-            _run_single_account(uid, act, params, auto_stop=True)
+            _run_one(uid, act, params)
 
     console.print(f"\n[bold green]✅ Daily rotation scenario completed for all {len(tasks)} accounts![/bold green]")
+    return stats

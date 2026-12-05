@@ -64,7 +64,7 @@ def dump_cmd(
     tag: str = typer.Option(None, "--tag", help="Optional tag for output folder (e.g. step_3)"),
     no_photo: bool = typer.Option(False, "--no-photo", help="Skip capturing screenshot PNG"),
 ):
-    from tests.dump_view import dump_screen, ensure_adb_connected, resolve_port_from_uid, get_available_devices
+    from src.diagnostics.ui_dumper import dump_screen, ensure_adb_connected, resolve_port_from_uid, get_available_devices
     target = None
     if uid:
         resolved = resolve_port_from_uid(uid)
@@ -86,6 +86,16 @@ def dump_cmd(
             raise typer.Exit(1)
 
     dump_screen(target, take_screenshot=not no_photo, tag=tag)
+
+@app.command("api", help="Start the FastAPI Sidecar server for the Desktop UI")
+def api_cmd(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host"),
+    port: int = typer.Option(8765, "--port", "-p", help="Bind port"),
+    reload: bool = typer.Option(False, "--reload", help="Enable auto-reload for development"),
+):
+    import uvicorn
+    uvicorn.run("src.api.server:app", host=host, port=port, reload=reload)
+
 
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context):

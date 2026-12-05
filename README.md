@@ -1,120 +1,96 @@
 # Redroid Facebook Multi-Account & Automation Manager (`my-manager.v2`)
 
-A high-performance system for managing Facebook accounts using containerized Android instances (**Redroid**) via Docker, ADB, and UIAutomator2. Designed to replace traditional desktop browser automation (Playwright/Cloackbrowser) to achieve superior anti-checkpoint and anti-spam protection.
+A high-performance system for managing Facebook accounts using containerized Android instances (**Redroid**) via Docker, ADB, and UIAutomator2 — controllable via both a **Typer CLI** and a **Tauri v2 + React Desktop App** backed by a **FastAPI Sidecar**.
 
 ---
 
-## 🏛 Key Features & Architecture
+## Key Features & Architecture
 
 - **Native Android Runtime**: Runs Facebook's official Android app (`com.facebook.katana` / `com.facebook.lite`) inside isolated Redroid Docker containers.
-- **Hardware Device Fingerprint Generator**: Automatically generates realistic Android device profiles (`build.prop` parameters, Android ID, IMEI, MAC Address, Screen Resolution) per account.
-- **Isolated Network per Container**: Route traffic for each Redroid instance through a dedicated HTTP / SOCKS5 proxy using transparent `redsocks2` / `tun2socks` and `iptables`.
-- **Full Automation Engine**:
-  - `FBLoginAction`: Automated login with 2FA TOTP code generation (`pyotp`).
-  - `FBWarmupAction`: Natural feed scrolling, reels watching, and post interactions.
-  - `FBMarketplaceAction`: Automated real-estate and product listing on Marketplace and Facebook Groups.
-  - `FBCheckpointHandler`: Real-time detection of account locks, ID verification, and security prompts.
-- **Modern CLI Suite**: Rich terminal interface built with `typer` and `rich`.
+- **Hardware Device Fingerprint Generator**: Generates realistic Android device profiles (`build.prop` parameters, Android ID, IMEI, MAC Address, Serial, Resolution/DPI) per account.
+- **Isolated Network per Container**: Routes each Redroid instance through a dedicated rotating HTTP proxy (`proxyxoay.shop`) via Android Global HTTP Proxy.
+- **CRM Product Sync & Gemini AI**: Synchronizes real-estate listings and images from `crm_server_url` (`src/products/`), applies Pillow watermarks, and rewrites posts with Google Gemini AI.
+- **Unified Automation Engine**:
+  - `session_runner.py` + `execution_service.py` + `JobRunner`: Shared proxy lease, Redroid lifecycle, cooperative cancellation, and guaranteed cleanup.
+  - Facebook actions (`src/automation/facebook/actions/` + shared `ui/`): Login + 2FA TOTP, Feed Scroll, Single Listing, Group Share, Marketplace Share, Discussion Group, Join Group, Reel Interactions, Check Login / Group Limit.
+- **Dual Interface**:
+  - **CLI Suite**: `python main-cli.py` (`typer` + `rich`).
+  - **Desktop App**: `desktop/` (Tauri v2 Rust shell + React 18 + SSE live monitor + Scrcpy control).
 
 ---
 
-## 🚀 Quick Start Guide
+## Quick Start
 
 ### 1. Prerequisites
-
-Ensure Docker and ADB are installed on your Linux system:
-
-```bash
-# Check Docker installation
-docker --version
-
-# Check ADB installation
-adb version
-```
+- Docker, ADB (`android-platform-tools`), and `scrcpy`
+- Conda environment `my-manager.v2` (Python 3.10+)
 
 ### 2. Install Python Dependencies
-
 ```bash
-cd /home/dinhbinhnguyen/Devs/my-manager.v2
 pip install -r requirements.txt
 ```
 
-### 3. Basic CLI Commands
-
-#### Account Management
+### 3. Common Commands
 ```bash
-# Add a Facebook account
-python main-cli.py account add --uid "61599900011122" --password "SecretPass123" --two-fa "JBSWY3DPEHPK3PXP" --note "FB Account 1"
-
-# List all accounts
+# Account management
 python main-cli.py account list
-```
+python main-cli.py account add --uid "61599900011122" --password "SecretPass123" --two-fa "JBSWY3DPEHPK3PXP"
 
-#### Redroid Container Management
-```bash
-# Create a Redroid container bound to an account UID
-python main-cli.py redroid create --uid "61599900011122" --proxy "http://user:pass@1.2.3.4:8080"
-
-# List active Redroid instances
+# Redroid container management
+python main-cli.py redroid create --uid "61599900011122"
 python main-cli.py redroid list
+python main-cli.py redroid stop --all
 
-# Start / Stop / Remove containers
-python main-cli.py redroid start redroid_fb_61599900011122
-python main-cli.py redroid stop redroid_fb_61599900011122
-```
-
-#### Automation Action Execution
-```bash
-# Run Login with 2FA
+# Automation & Daily Rotation
 python main-cli.py run action --action login --uids "61599900011122"
+python main-cli.py run daily-rotation --dry-run
 
-# Run Feed Warmup
-python main-cli.py run action --action warmup --uids "61599900011122" --concurrency 2
+# Start FastAPI Sidecar manually (or launch desktop app)
+python main-cli.py api --port 8765
+
+# Run test suite
+python -m pytest
 ```
 
 ---
 
-## 📂 Project Structure
+## Project Structure
 
-```
+```text
 my-manager.v2/
-├── main-cli.py                   # Main CLI entry point
-├── requirements.txt              # Project dependencies
-├── README.md                     # Documentation
+├── main-cli.py                   # CLI entrypoint
+├── pyproject.toml                # Project & pytest/ruff configuration
+├── requirements.txt              # Python dependencies
+├── redroid.yaml                  # Lima VM config for macOS
+├── docs/                         # Detailed documentation
+│   ├── CLIDOCS.md
+│   ├── CLITESTS.md
+│   ├── DESKTOP_BUILD.md
+│   └── SPEC.md
+├── data/                         # Runtime DBs, APKs, containers, CRM cache & UI dumps (gitignored)
+├── logs/                         # Runtime & sidecar logs
+├── scripts/                      # Standalone cron / CLI runner scripts
+├── desktop/                      # Tauri v2 + React Desktop App
+├── tests/                        # Unit & integration tests + XML fixtures
 └── src/
-    ├── core/                     # Constants, Device Fingerprints, Dataclass Models
-    │   ├── constants.py
-    │   ├── fingerprint.py
-    │   └── models.py
-    ├── db/                       # SQLite Database & Repositories
-    │   ├── database.py
-    │   └── repository.py
-    ├── redroid/                  # Container Lifecycle & Proxy Configurator
-    │   ├── manager.py
-    │   └── proxy_configurator.py
-    ├── automation/               # ADB & UIAutomator2 Controller
-    │   ├── adb_client.py
-    │   ├── base_automator.py
-    │   ├── checkpoint_handler.py
-    │   └── facebook/             # FB Actions (Login, Warmup, Marketplace)
-    │       ├── login.py
-    │       ├── warmup.py
-    │       └── marketplace.py
+    ├── core/                     # Constants, device templates, fingerprint, logger, models
+    ├── db/                       # SQLite WAL connection & repositories
+    ├── redroid/                  # Docker lifecycle (manager, apk_installer, device_tweaks, scrcpy, layout)
+    ├── products/                 # CRM sync, Vietnamese listing formatter & Pillow watermark
+    ├── diagnostics/              # UI hierarchy dumper & error snapshots (data/dumps/)
+    ├── ai/                       # Gemini AI service & prompts
+    ├── proxy/                    # Rotating proxy API pool
+    ├── services/                 # Redis tracker & compatibility shims
+    ├── utils/                    # TOTP 2FA helper
+    ├── api/                      # FastAPI Sidecar & SSE event bus
+    ├── automation/               # Session runner, JobRunner, DailyRotation, FB router/ui/actions
     └── cli/                      # Typer CLI subcommands
-        ├── account_cmd.py
-        ├── redroid_cmd.py
-        ├── proxy_cmd.py
-        └── run_cmd.py
 ```
 
-## MACOS Commands
+---
 
-- **Start environment (VM, Docker, Conda):**
-```bash
-mm-start
-```
-
-- **Stop VM to release CPU & RAM for Mac:**
-```bash
-mm-stop
-```
+## Documentation
+- CLI Reference: [docs/CLIDOCS.md](docs/CLIDOCS.md)
+- CLI Action Tests: [docs/CLITESTS.md](docs/CLITESTS.md)
+- Desktop Build Guide: [docs/DESKTOP_BUILD.md](docs/DESKTOP_BUILD.md)
+- Desktop Architecture Spec: [docs/SPEC.md](docs/SPEC.md)

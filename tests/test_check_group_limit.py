@@ -29,9 +29,9 @@ class TestCheckGroupLimit(unittest.TestCase):
         self.action = FBCheckGroupLimitAction(self.mock_automator, self.account)
 
     def test_real_dump_limit_detection(self):
-        """Tests that the real dump from 20261118_084919 triggers group limit detection."""
+        """Tests that the real dump fixture triggers group limit detection."""
         dump_path = os.path.join(
-            os.path.dirname(__file__), "dumps", "20261118_084919", "dumped_view.xml"
+            os.path.dirname(__file__), "fixtures", "check_group_limit_view.xml"
         )
         self.assertTrue(os.path.exists(dump_path), f"Dump XML not found at {dump_path}")
 

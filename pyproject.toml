@@ -1,0 +1,15 @@
+[project]
+name = "my-manager-v2"
+version = "2.0.0"
+description = "Redroid Facebook Multi-Account & Automation Manager"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+exclude = ["desktop", "data", "logs", ".git"]

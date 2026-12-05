@@ -4,6 +4,8 @@ import logging
 import subprocess
 from urllib.parse import urlparse
 
+from src.core.constants import get_adb_target
+
 logger = logging.getLogger(__name__)
 
 
@@ -29,7 +31,7 @@ class ContainerProxyConfigurator:
                         inst = row
                         break
             if inst:
-                target = f"127.0.0.1:{inst.adb_port}"
+                target = get_adb_target(inst.adb_port)
         return cls(target).setup_proxy(proxy_url)
 
     def setup_proxy(self, proxy_url: str) -> bool:

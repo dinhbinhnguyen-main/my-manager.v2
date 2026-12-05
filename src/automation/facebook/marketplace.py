@@ -4,7 +4,7 @@ from src.core.models import Account, AccountStatus
 from src.db.repository import AccountRepository
 from src.automation.base_automator import BaseAutomator
 from src.automation.checkpoint_handler import CheckpointDetector
-from src.services.v1_bridge import V1DatabaseBridge
+from src.products import CRMProductService
 from src.ai.gemini_service import GeminiService
 import logging
 
@@ -16,7 +16,7 @@ class FBMarketplaceAction:
         self.automator = automator
         self.account = account
         self.detector = CheckpointDetector(automator.device)
-        self.v1_bridge = V1DatabaseBridge()
+        self.v1_bridge = CRMProductService()
         self.ai_service = GeminiService()
 
     def push_images_to_gallery(self, local_image_paths: List[str]) -> List[str]:

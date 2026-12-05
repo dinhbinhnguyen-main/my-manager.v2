@@ -60,12 +60,12 @@ class BaseAutomator:
 
         for attempt in range(1, max_retries + 1):
             try:
-                self.device = u2.connect(f"127.0.0.1:{self.adb_port}")
+                self.device = u2.connect(self.adb_client.target)
                 # Test connectivity to ensure Android AccessibilityService / SystemServer is ready
                 _ = self.device.info
                 self.adb_client.disable_soft_keyboard()
                 self._setup_watchers()
-                logger.info(f"UIAutomator2 connected & watchers active on 127.0.0.1:{self.adb_port} (Attempt {attempt})")
+                logger.info(f"UIAutomator2 connected & watchers active on {self.adb_client.target} (Attempt {attempt})")
                 return True
             except Exception as e:
                 logger.warning(
