@@ -18,6 +18,7 @@ Operational logic:
 import logging
 import re
 import threading
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -27,7 +28,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from src.core.models import Account
-from src.db.repository import AccountRepository
+from src.db.repository import AccountRepository, SettingRepository, recover_orphan_resources
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -85,29 +86,55 @@ def parse_target_weekday(target_input: Optional[Any] = None) -> int:
     return datetime.now().weekday()
 
 
+def compute_account_weekday(acc: Account, anchor_mode: Optional[str] = None) -> int:
+    """
+    Deterministically computes an account's permanent rotation weekday (0=Monday .. 6=Sunday)
+    independent of other accounts' statuses so checkpoint/limited changes never shift the schedule.
+    """
+    mode = (anchor_mode or SettingRepository.get("rotation_anchor_mode", "explicit_column") or "explicit_column").strip().lower()
+    if mode == "uid_modulo":
+        uid_str = str(acc.uid or "").strip()
+        if uid_str.isdigit():
+            return int(uid_str) % 7
+        return zlib.crc32(uid_str.encode("utf-8")) % 7
+
+    if mode == "account_id":
+        if acc.id is not None:
+            return int(acc.id) % 7
+        uid_str = str(acc.uid or "").strip()
+        return int(uid_str) % 7 if uid_str.isdigit() else zlib.crc32(uid_str.encode("utf-8")) % 7
+
+    # Default: "explicit_column" -> use acc.rotation_day if set, else fallback to id % 7
+    if acc.rotation_day is not None:
+        return int(acc.rotation_day) % 7
+    if acc.id is not None:
+        return int(acc.id) % 7
+    uid_str = str(acc.uid or "").strip()
+    return int(uid_str) % 7 if uid_str.isdigit() else zlib.crc32(uid_str.encode("utf-8")) % 7
+
+
 def partition_accounts_by_weekday(
     group_id: int = 0,
     status_filter: Optional[str] = "live",
+    anchor_mode: Optional[str] = None,
 ) -> Dict[int, List[Account]]:
     """
-    Fetches accounts with the specified group_id and partitions them into 7 stable groups.
-    The partition is deterministic: sorted by account DB ID (or UID), each account is placed
-    into bucket (index % 7). This ensures each account stays permanently in its assigned day.
+    Fetches all accounts in `group_id` and places each account into its fixed weekday bucket (0..6)
+    BEFORE applying `status_filter`, guaranteeing status changes on one account never shift others.
     """
     all_accs = AccountRepository.list_by_group(group_id=group_id, limit=10000)
+    all_accs.sort(key=lambda a: (a.id if a.id is not None else 0, a.uid))
 
-    if status_filter and status_filter.lower() != "all":
-        st = status_filter.lower()
-        accs = [a for a in all_accs if (a.status.value if hasattr(a.status, "value") else str(a.status)).lower() == st]
-    else:
-        accs = all_accs
-
-    # Sort deterministically by id (fallback to uid)
-    accs.sort(key=lambda a: (a.id if a.id is not None else 0, a.uid))
+    resolved_mode = anchor_mode or SettingRepository.get("rotation_anchor_mode", "explicit_column") or "explicit_column"
+    want_status = status_filter.lower() if (status_filter and status_filter.lower() != "all") else None
 
     buckets: Dict[int, List[Account]] = {i: [] for i in range(7)}
-    for idx, acc in enumerate(accs):
-        weekday_idx = idx % 7
+    for acc in all_accs:
+        weekday_idx = compute_account_weekday(acc, anchor_mode=resolved_mode)
+        if want_status is not None:
+            acc_status = (acc.status.value if hasattr(acc.status, "value") else str(acc.status)).lower()
+            if acc_status != want_status:
+                continue
         buckets[weekday_idx].append(acc)
 
     return buckets
@@ -224,6 +251,8 @@ def execute_daily_rotation(
     if dry_run:
         console.print("[yellow]🔍 [DRY RUN] Preview mode: No actions will be executed on devices/containers.[/yellow]")
         return {"total": 0, "completed": 0, "failed": 0, "dry_run": True}
+
+    recover_orphan_resources(check_live_containers=True)
 
     listing_accs = plan["listing_accounts"]
     feed_accs = plan["feed_accounts"]

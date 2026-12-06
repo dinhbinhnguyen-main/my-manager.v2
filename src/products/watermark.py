@@ -1,9 +1,11 @@
-"""Image watermark helper using Pillow."""
+"""Image watermark helper using Pillow with per-session anti-duplicate perturbation and EXIF."""
 
-import os
+import datetime
 import logging
+import os
+import random
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from src.core.constants import DEFAULT_WATERMARK_LOGO
 from src.db.repository import SettingRepository
@@ -11,25 +13,97 @@ from src.db.repository import SettingRepository
 logger = logging.getLogger(__name__)
 
 
+def _is_setting_enabled(key: str, default: str = "true") -> bool:
+    try:
+        val = SettingRepository.get(key, default)
+        return str(val).strip().lower() not in ("false", "0", "no", "off")
+    except Exception:
+        return default.lower() == "true"
+
+
+def _build_device_exif_bytes(main_img: Any, device_profile: Optional[Any] = None) -> Optional[bytes]:
+    """Builds minimal realistic camera EXIF bytes matching the account's DeviceProfile."""
+    try:
+        make = getattr(device_profile, "manufacturer", None) or getattr(device_profile, "brand", None) or "samsung"
+        model = getattr(device_profile, "model", None) or "SM-S918B"
+        software = getattr(device_profile, "product", None) or "Android Camera"
+
+        capture_dt = datetime.datetime.now() - datetime.timedelta(
+            hours=random.randint(1, 72),
+            minutes=random.randint(0, 59),
+            seconds=random.randint(0, 59),
+        )
+        dt_str = capture_dt.strftime("%Y:%m:%d %H:%M:%S")
+
+        exif = main_img.getexif()
+        exif[0x010F] = str(make)
+        exif[0x0110] = str(model)
+        exif[0x0131] = str(software)
+        exif[0x0132] = dt_str
+        exif_ifd = exif.get_ifd(0x8769)
+        exif_ifd[0x9003] = dt_str  # DateTimeOriginal
+        exif_ifd[0x9004] = dt_str  # DateTimeDigitized
+        return exif.tobytes()
+    except Exception as e:
+        logger.debug(f"Could not build EXIF metadata: {e}")
+        return None
+
+
 def apply_watermark_to_image(
     source_path: str,
     dest_path: str,
     contact_name: Optional[str] = None,
     contact_phone: Optional[str] = None,
+    unique_session: Optional[bool] = None,
+    inject_exif: Optional[bool] = None,
+    device_profile: Optional[Any] = None,
 ) -> bool:
-    """Applies centered logo watermark (Screen blend) and bottom-right contact badge."""
-    from PIL import Image, ImageChops, ImageDraw, ImageFont
+    """
+    Applies centered logo watermark (Screen blend) and bottom-right contact badge.
+    When `unique_session` is enabled, applies subtle micro-crop, brightness/contrast jitter,
+    watermark coordinate jitter, randomized JPEG quality, and device camera EXIF so every
+    post gets a unique MD5/pHash.
+    """
+    from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFont, ImageOps
+
+    use_unique = (
+        _is_setting_enabled("per_session_image_perturbation", "true")
+        if unique_session is None
+        else bool(unique_session)
+    )
+    use_exif = (
+        _is_setting_enabled("inject_device_camera_exif", "true")
+        if inject_exif is None
+        else bool(inject_exif)
+    )
 
     dest_file = Path(dest_path)
-    if dest_file.exists() and dest_file.stat().st_size > 0:
+    if not use_unique and dest_file.exists() and dest_file.stat().st_size > 0:
         return True
 
     if not os.path.exists(source_path):
         return False
 
     try:
-        main_img = Image.open(source_path).convert("RGB")
+        # Transpose using source orientation and strip original metadata by converting to fresh RGB canvas
+        with Image.open(source_path) as opened:
+            main_img = ImageOps.exif_transpose(opened).convert("RGB")
+
         main_w, main_h = main_img.size
+
+        if use_unique and main_w >= 80 and main_h >= 80:
+            # 1. Micro-crop 0.8% - 2.0% randomly from edges to alter pixel geometry & pHash
+            left = int(main_w * random.uniform(0.004, 0.010))
+            right = int(main_w * random.uniform(0.004, 0.010))
+            top = int(main_h * random.uniform(0.004, 0.010))
+            bottom = int(main_h * random.uniform(0.004, 0.010))
+            if (main_w - left - right) >= 40 and (main_h - top - bottom) >= 40:
+                main_img = main_img.crop((left, top, main_w - right, main_h - bottom))
+                main_w, main_h = main_img.size
+
+            # 2. Micro-brightness & contrast perturbation (±1.5%)
+            main_img = ImageEnhance.Brightness(main_img).enhance(random.uniform(0.985, 1.015))
+            main_img = ImageEnhance.Contrast(main_img).enhance(random.uniform(0.985, 1.015))
 
         logo_candidates = [
             SettingRepository.get("watermark_logo_path"),
@@ -47,8 +121,10 @@ def apply_watermark_to_image(
                 new_logo_h = max(40, int(logo.height * (new_logo_w / logo.width)))
                 resized_logo = logo.resize((new_logo_w, new_logo_h), Image.LANCZOS)
 
-                pos_x = (main_w - new_logo_w) // 2
-                pos_y = (main_h - new_logo_h) // 2
+                jitter_x = random.choice([-1, 1]) * random.randint(4, 10) if use_unique else 0
+                jitter_y = random.choice([-1, 1]) * random.randint(4, 10) if use_unique else 0
+                pos_x = max(0, min(main_w - new_logo_w, (main_w - new_logo_w) // 2 + jitter_x))
+                pos_y = max(0, min(main_h - new_logo_h, (main_h - new_logo_h) // 2 + jitter_y))
 
                 area = main_img.crop((pos_x, pos_y, pos_x + new_logo_w, pos_y + new_logo_h))
                 screened = ImageChops.screen(area, resized_logo.convert("RGB"))
@@ -58,7 +134,7 @@ def apply_watermark_to_image(
                 logger.warning(f"Error applying logo watermark from {logo_file}: {le}")
 
         name = contact_name or SettingRepository.get("contact_name", "Đ. Bình") or "Đ. Bình"
-        phone = contact_phone or SettingRepository.get("contact_phone", "0375 155 525") or "0375 155 525"
+        phone = contact_phone or SettingRepository.get("contact_phone", "0375155525") or "0375155525"
 
         if name or phone:
             try:
@@ -98,10 +174,12 @@ def apply_watermark_to_image(
                 box_h = text_h + pad_y * 2
 
                 margin = int(main_w * 0.025)
-                x1 = main_w - margin - box_w
-                y1 = main_h - margin - box_h
-                x2 = main_w - margin
-                y2 = main_h - margin
+                badge_jx = random.randint(2, 8) if use_unique else 0
+                badge_jy = random.randint(2, 8) if use_unique else 0
+                x1 = max(4, main_w - margin - box_w - badge_jx)
+                y1 = max(4, main_h - margin - box_h - badge_jy)
+                x2 = min(main_w - 2, x1 + box_w)
+                y2 = min(main_h - 2, y1 + box_h)
 
                 draw.rounded_rectangle(
                     [x1, y1, x2, y2],
@@ -123,7 +201,14 @@ def apply_watermark_to_image(
                 logger.warning(f"Error drawing contact badge: {be}")
 
         dest_file.parent.mkdir(parents=True, exist_ok=True)
-        main_img.save(str(dest_file), "JPEG", quality=92)
+        quality = random.randint(88, 94) if use_unique else 92
+        save_kwargs: dict = {"quality": quality}
+        if use_exif:
+            exif_bytes = _build_device_exif_bytes(main_img, device_profile=device_profile)
+            if exif_bytes:
+                save_kwargs["exif"] = exif_bytes
+
+        main_img.save(str(dest_file), "JPEG", **save_kwargs)
         return True
     except Exception as e:
         logger.error(f"Error applying watermark to {source_path}: {e}")

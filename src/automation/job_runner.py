@@ -17,7 +17,7 @@ from src.automation.session_runner import (
 )
 from src.core.constants import MAX_CONCURRENT_REDROID_CONTAINERS
 from src.core.models import AutomationJob
-from src.db.repository import AutomationJobRepository, ProxyRepository
+from src.db.repository import AutomationJobRepository, ProxyRepository, recover_orphan_resources
 from src.redroid.manager import RedroidManager
 from src.services.redis_tracker import RedisTracker
 
@@ -213,6 +213,7 @@ class JobRunner:
         on_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         """Runs batch jobs dynamically throttled by min(available_proxies, user_threads, hardware cap)."""
+        recover_orphan_resources(check_live_containers=True)
         pending_jobs = AutomationJobRepository.list_jobs(group_tag=group_tag, status="pending")
         if not pending_jobs:
             logger.info(f"No pending jobs found for group_tag='{group_tag or 'all'}'")

@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 from typing import List, Dict, Any, Optional, Set, Tuple
 
 from src.core.models import Account, AccountStatus
-from src.db.repository import AccountRepository
+from src.db.repository import AccountRepository, PostHistoryRepository, SettingRepository
 from src.automation.base_automator import BaseAutomator
 from src.automation.checkpoint_handler import CheckpointDetector, check_and_handle_identity_confirmation
 from src.products import CRMProductService
@@ -453,12 +453,24 @@ class FBSingleListingAction:
         price: str = "1000000",
         description: str = "",
         image_paths: Optional[List[str]] = None,
-        max_scrolls: int = 2
+        max_scrolls: int = 2,
+        property_id: Optional[str] = None,
+        product_code: Optional[str] = None,
     ) -> bool:
         """Iterates over target_groups_count groups and posts to each group individually."""
         logger.info(f"Starting Single Listing pipeline for {self.account.uid} (Target: {target_groups_count} groups, Trans: '{transaction_type}')...")
 
         posted_groups: Set[str] = set()
+        recent_prop_groups: Set[str] = set()
+        if property_id:
+            try:
+                grp_days = int(SettingRepository.get("dedup_same_property_in_group_days", "7") or 7)
+                if grp_days > 0:
+                    recent_prop_groups = PostHistoryRepository.get_recent_groups_for_property(
+                        str(property_id), days=grp_days
+                    )
+            except Exception:
+                pass
         pushed_remotes: List[str] = []
         current_step = "step_0_push_media"
         is_success = False
@@ -494,13 +506,25 @@ class FBSingleListingAction:
                     return False
 
                 current_step = f"step_2_select_group_g{group_idx + 1}"
-                chosen_group = select_random_group_with_exclusion(
-                    self.automator,
-                    transaction_type=transaction_type,
-                    excluded_groups=posted_groups,
-                    max_scrolls=max_scrolls,
-                    timeout=15
-                )
+                try:
+                    chosen_group = select_random_group_with_exclusion(
+                        self.automator,
+                        transaction_type=transaction_type,
+                        excluded_groups=(posted_groups | recent_prop_groups),
+                        max_scrolls=max_scrolls,
+                        timeout=15
+                    )
+                except Exception:
+                    if recent_prop_groups:
+                        chosen_group = select_random_group_with_exclusion(
+                            self.automator,
+                            transaction_type=transaction_type,
+                            excluded_groups=posted_groups,
+                            max_scrolls=max_scrolls,
+                            timeout=15
+                        )
+                    else:
+                        raise
 
                 current_step = f"step_3_post_to_group_g{group_idx + 1}"
                 post_ok = execute_single_group_post(
@@ -513,6 +537,18 @@ class FBSingleListingAction:
                     return False
 
                 posted_groups.add(chosen_group)
+                try:
+                    PostHistoryRepository.record_post(
+                        account_uid=self.account.uid,
+                        property_id=str(property_id or "custom"),
+                        product_code=product_code,
+                        action_name="single_listing",
+                        target_group=chosen_group,
+                        post_type="listing",
+                        title=title,
+                    )
+                except Exception as he:
+                    logger.warning(f"Failed to record post_history for {self.account.uid}: {he}")
                 self.automator.log(f"✅ Group {group_idx + 1}/{target_groups_count} ('{chosen_group}') completed successfully!")
 
                 if group_idx < target_groups_count - 1:
@@ -571,7 +607,9 @@ class FBSingleListingAction:
             trans_type = "rental" if is_rental else "sale"
 
             if use_ai:
-                ai_t, ai_d = self.ai_service.rewrite_real_estate_listing(raw_title, raw_desc, is_rental=is_rental)
+                ai_t, ai_d = self.ai_service.rewrite_real_estate_listing(
+                    raw_title, raw_desc, is_rental=is_rental, account_uid=self.account.uid
+                )
                 t_clean = str(ai_t).strip() if ai_t else ""
                 if t_clean and not t_clean.lower().startswith("```") and len(t_clean) >= 5:
                     title = t_clean[:90].strip()
@@ -588,7 +626,9 @@ class FBSingleListingAction:
                 description = raw_desc
 
             if not images:
-                images = self.v1_bridge.get_product_images(str(product.get("id")))[:5]
+                images = self.v1_bridge.get_product_images(
+                    str(product.get("id")), account_uid=self.account.uid
+                )[:5]
 
             raw_price = product.get("price", 1000000)
             unit = str(product.get("unit", "")).lower()
@@ -609,5 +649,7 @@ class FBSingleListingAction:
             title=title,
             price=price,
             description=description,
-            image_paths=images
+            image_paths=images,
+            property_id=str(product.get("id")) if product else property_id,
+            product_code=(product.get("product_code") or product.get("pid")) if product else None,
         )

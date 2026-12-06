@@ -261,6 +261,28 @@ class BaseAutomator:
             self.device.app_start(package, stop=False)
         self.smart_sleep(2.0, 4.0)
 
+    def _get_foreground_package(self) -> Optional[str]:
+        """Returns current foreground package via UIAutomator2, checking mFocusedApp if translucent."""
+        if not self.device:
+            return None
+        curr_pkg = None
+        try:
+            curr = self.device.app_current()
+            if isinstance(curr, dict):
+                curr_pkg = curr.get("package")
+        except Exception:
+            pass
+        if curr_pkg and curr_pkg != "com.android.launcher3":
+            return curr_pkg
+        try:
+            res = self.device.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
+            out = getattr(res, "output", None) or str(res or "")
+            if self.package_name and self.package_name in out:
+                return self.package_name
+        except Exception:
+            pass
+        return curr_pkg
+
     def open_facebook_app(self, deeplink: str = "fb://feed", max_attempts: int = 4) -> bool:
         """
         Launches Facebook application with a multi-attempt retry loop, handling APK check,
@@ -286,52 +308,41 @@ class BaseAutomator:
         for attempt in range(1, max_attempts + 1):
             logger.info(f"Launching Facebook app via '{deeplink}' (Attempt {attempt}/{max_attempts})...")
             try:
-                # Launch via am start with deeplink
+                # Launch via am start with deeplink (or LoginActivity after first failed attempt)
+                launch_cmd = (
+                    f"am start -n {package}/.LoginActivity"
+                    if attempt > 1
+                    else f"am start -a android.intent.action.VIEW -d '{deeplink}' {package}"
+                )
                 if self.device:
-                    cmd = f"am start -a android.intent.action.VIEW -d '{deeplink}' {package}"
-                    self.device.shell(cmd)
+                    self.device.shell(launch_cmd)
                 else:
-                    self.adb_client.execute_shell(f"am start -a android.intent.action.VIEW -d '{deeplink}' {package}")
+                    self.adb_client.execute_shell(launch_cmd)
 
-                self.smart_sleep(2.5, 4.0)
+                self.smart_sleep(2.5, 3.5)
                 self.handle_system_popups()
 
-                # Check current package
+                # Poll briefly for cold-start on slower VMs (e.g. Lima/SwiftShader)
                 curr_pkg = None
-                if self.device:
-                    try:
-                        curr = self.device.app_current()
-                        if isinstance(curr, dict):
-                            curr_pkg = curr.get("package")
-                    except Exception:
-                        pass
+                wait_deadline = time.time() + 10.0
+                while time.time() < wait_deadline:
+                    curr_pkg = self._get_foreground_package()
+                    if curr_pkg == package:
+                        logger.info(f"Facebook app opened successfully on attempt {attempt}/{max_attempts}.")
+                        return True
+                    time.sleep(1.0)
 
-                if curr_pkg == package:
-                    logger.info(f"Facebook app opened successfully on attempt {attempt}/{max_attempts}.")
-                    return True
-
-                # Fallback launch using specific activity or adb client
+                # Fallback launch using LoginActivity
                 logger.warning(f"Facebook app not in foreground after attempt {attempt}/{max_attempts} (current: '{curr_pkg}'). Retrying...")
                 if self.device:
                     try:
                         self.device.shell(f"am start -n {package}/.LoginActivity")
                     except Exception:
                         pass
-                try:
-                    self.adb_client.launch_app(package)
-                except Exception:
-                    pass
-                time.sleep(2.0)
-
-                # Check again after fallback
-                if self.device:
-                    try:
-                        curr = self.device.app_current()
-                        if isinstance(curr, dict) and curr.get("package") == package:
-                            logger.info(f"Facebook app opened successfully via fallback on attempt {attempt}/{max_attempts}.")
-                            return True
-                    except Exception:
-                        pass
+                time.sleep(4.0)
+                if self._get_foreground_package() == package:
+                    logger.info(f"Facebook app opened successfully via fallback on attempt {attempt}/{max_attempts}.")
+                    return True
             except Exception as e:
                 logger.warning(f"Error during Facebook launch attempt {attempt}/{max_attempts}: {e}")
                 time.sleep(2.0)

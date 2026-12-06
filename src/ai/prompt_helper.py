@@ -1,7 +1,15 @@
 """AI Prompt Helper and Anti-Spam / Meta Policy Filter Rules."""
 
+import hashlib
 import random
-from typing import Optional, List, Dict
+from datetime import date
+from typing import Dict, List, Optional, Tuple
+
+from src.db.repository import SettingRepository
+
+DEFAULT_CONTACT_NAME = "Đ. Bình"
+DEFAULT_CONTACT_PHONE = "0375155525"
+DEFAULT_CONTACT_TELEGRAM = "@dinhbinhnguyen"
 
 REAL_ESTATE_ANGLES = [
     {
@@ -24,6 +32,14 @@ REAL_ESTATE_ANGLES = [
         "name": "Review chân thực",
         "description": "Khách quan, gần gũi như người đi xem nhà thực tế chia sẻ lại các điểm cộng lớn.",
     },
+]
+
+PERSONA_STYLES = [
+    "Giọng văn thân thiện, điềm đạm, giải thích rõ ràng như người môi giới có tâm.",
+    "Giọng văn gãy gọn, dứt khoát, ưu tiên số liệu và thông tin thực dụng cho người bận rộn.",
+    "Giọng văn ấm áp, gần gũi, nhấn mạnh cảm giác sống và sự tiện nghi hàng ngày.",
+    "Giọng văn chuyên nghiệp, phân tích hợp lý về vị trí và công năng khai thác.",
+    "Giọng văn tự nhiên như người quen giới thiệu nhà đẹp, câu ngắn dễ đọc trên điện thoại.",
 ]
 
 FORBIDDEN_CLICHES = [
@@ -83,45 +99,99 @@ RANDOM_ICONS_POOL = [
 ]
 
 
+def _get_contact_settings() -> Dict[str, str]:
+    """Reads contact settings from SQLite settings table with safe fallbacks."""
+    name = DEFAULT_CONTACT_NAME
+    phone = DEFAULT_CONTACT_PHONE
+    telegram = DEFAULT_CONTACT_TELEGRAM
+    try:
+        db_name = SettingRepository.get("contact_name", "")
+        if db_name and db_name.strip():
+            name = db_name.strip()
+        db_phone = SettingRepository.get("contact_phone", "")
+        if db_phone and db_phone.strip():
+            phone = db_phone.strip()
+        db_tg = SettingRepository.get("contact_telegram", "")
+        if db_tg is not None and db_tg.strip():
+            telegram = db_tg.strip()
+    except Exception:
+        pass
+    return {"name": name, "phone": phone, "telegram": telegram}
+
+
+def _build_contact_rule(is_rental: bool, include_telegram_on_sale: bool = True) -> str:
+    """Builds the dynamic contact call-to-action instruction from DB settings."""
+    contact = _get_contact_settings()
+    phone = contact["phone"]
+    telegram = contact["telegram"]
+    name = contact["name"]
+
+    contact_line = f"📞 LH: {phone} (Zalo, WhatsApp)"
+    if name:
+        contact_line = f"📞 LH {name}: {phone} (Zalo, WhatsApp)"
+    if telegram and (is_rental or include_telegram_on_sale):
+        contact_line += f" | Telegram: {telegram}"
+
+    return (
+        "5. Kêu gọi liên hệ (BẮT BUỘC): Cuối bài luôn phải có đầy đủ thông tin liên hệ chuẩn xác sau: "
+        f'"{contact_line}". '
+        "Tuyệt đối không tự ý bịa số điện thoại hoặc tài khoản liên hệ khác."
+    )
+
+
+def _select_angle_and_persona(account_uid: Optional[str] = None) -> Tuple[Dict[str, str], str, str, str]:
+    """Selects angle, persona style, clichés sample, and icons (seeded per account_uid + date when given)."""
+    if account_uid and str(account_uid).strip():
+        seed_input = f"{str(account_uid).strip()}:{date.today().isoformat()}"
+        digest = hashlib.sha256(seed_input.encode("utf-8")).digest()
+        angle = REAL_ESTATE_ANGLES[digest[0] % len(REAL_ESTATE_ANGLES)]
+        persona = PERSONA_STYLES[digest[1] % len(PERSONA_STYLES)]
+        rng = random.Random(int.from_bytes(digest[:8], "big"))
+    else:
+        angle = random.choice(REAL_ESTATE_ANGLES)
+        persona = random.choice(PERSONA_STYLES)
+        rng = random
+
+    cliches_sample = ", ".join(
+        [f'"{c}"' for c in rng.sample(FORBIDDEN_CLICHES, min(6, len(FORBIDDEN_CLICHES)))]
+    )
+    sample_icons = " ".join(rng.sample(RANDOM_ICONS_POOL, min(4, len(RANDOM_ICONS_POOL))))
+    return angle, persona, cliches_sample, sample_icons
+
+
+def _legal_rule(is_rental: bool) -> str:
+    if is_rental:
+        return (
+            "- QUY ĐỊNH PHÁP LÝ (BẮT BUỘC): Đây là bài đăng CHO THUÊ BĐS. TUYỆT ĐỐI KHÔNG nhắc đến bất kỳ "
+            "vấn đề pháp lý mua bán hay quyền sở hữu nào (như: mua bán vi bằng, sổ riêng xây dựng, sổ hồng, "
+            "sổ đỏ, công chứng sang tên, đất thổ cư, quy hoạch...). Chỉ tập trung vào công năng, nội thất, "
+            "tiện ích sinh hoạt, vị trí và giá thuê."
+        )
+    return (
+        "- QUY ĐỊNH PHÁP LÝ (BẮT BUỘC): Đây là bài đăng MUA BÁN BĐS. Trình bày rõ diện tích, vị trí; "
+        "chỉ nêu pháp lý nếu dữ liệu gốc có cung cấp rõ."
+    )
+
+
 class AIPromptHelper:
     """Helper to generate concise, Facebook SEO-optimized, policy-compliant prompts for Gemini AI."""
 
     @staticmethod
     def build_real_estate_rewrite_prompt(
-        raw_title: str, raw_desc: str, is_rental: bool = False
+        raw_title: str,
+        raw_desc: str,
+        is_rental: bool = False,
+        account_uid: Optional[str] = None,
     ) -> str:
-        angle = random.choice(REAL_ESTATE_ANGLES)
-        cliches_sample = ", ".join(
-            [
-                f'"{c}"'
-                for c in random.sample(
-                    FORBIDDEN_CLICHES, min(6, len(FORBIDDEN_CLICHES))
-                )
-            ]
-        )
-        sample_icons = " ".join(
-            random.sample(RANDOM_ICONS_POOL, min(4, len(RANDOM_ICONS_POOL)))
-        )
+        angle, persona, cliches_sample, sample_icons = _select_angle_and_persona(account_uid)
+        contact_rule = _build_contact_rule(is_rental=is_rental, include_telegram_on_sale=True)
+        rental_rule = _legal_rule(is_rental)
 
-        if is_rental:
-            rental_rule = "- QUY ĐỊNH PHÁP LÝ (BẮT BUỘC): Đây là bài đăng CHO THUÊ BĐS. TUYỆT ĐỐI KHÔNG nhắc đến bất kỳ vấn đề pháp lý mua bán hay quyền sở hữu nào (như: mua bán vi bằng, sổ riêng xây dựng, sổ hồng, sổ đỏ, công chứng sang tên, đất thổ cư, quy hoạch...). Chỉ tập trung vào công năng, nội thất, tiện ích sinh hoạt, vị trí và giá thuê."
-            contact_rule = (
-                "5. Kêu gọi liên hệ (BẮT BUỘC): Cuối bài luôn phải có đầy đủ thông tin liên hệ chuẩn xác sau: "
-                '"📞 LH: 0375 155 525 (Zalo, WhatsApp) | Telegram: @dinhbinhnguyen". '
-                "Tuyệt đối không tự ý bịa số điện thoại khác hay bỏ thông tin Telegram."
-            )
-        else:
-            rental_rule = "- QUY ĐỊNH PHÁP LÝ (BẮT BUỘC): Đây là bài đăng MUA BÁN BĐS. Trình bày rõ diện tích, vị trí.  TUYỆT ĐỐI KHÔNG nhắc đến bất kỳ vấn đề pháp lý nếu có."
-            contact_rule = (
-                "5. Kêu gọi liên hệ (BẮT BUỘC): Cuối bài luôn phải có đầy đủ thông tin liên hệ chuẩn xác sau: "
-                '"📞 LH: 0375 155 525 (Zalo, WhatsApp)". '
-                "Tuyệt đối không tự ý bịa số điện thoại khác hay bỏ thông tin Telegram."
-            )
-
-        prompt = f"""Bạn là chuyên gia viết bài BĐS chuẩn SEO Facebook, tuân thủ nghiêm ngặt chính sách và thuật toán chống spam của Meta.
+        return f"""Bạn là chuyên gia viết bài BĐS chuẩn SEO Facebook, tuân thủ nghiêm ngặt chính sách và thuật toán chống spam của Meta.
 
 Nhiệm vụ: Viết lại tin BĐS sau thành bài đăng Facebook NGẮN GỌN, TỰ NHIÊN, DỄ ĐỌC VÀ HẤP DẪN.
 Góc nhìn thể hiện: {angle['name']} ({angle['description']}).
+Phong cách diễn đạt: {persona}
 
 TIÊU CHUẨN NỘI DUNG & SEO FACEBOOK:
 1. Độ dài & Bố cục: Ngắn gọn (dưới 100 từ), 3-5 dòng/gạch đầu dòng ngắt quãng thoáng mắt, tối ưu hiển thị trên điện thoại.
@@ -144,40 +214,23 @@ DỮ LIỆU BẤT ĐỘNG SẢN GỐC:
 - Mô tả gốc: {raw_desc}
 
 CHỈ TRẢ VỀ DUY NHẤT BÀI ĐĂNG HOÀN CHỈNH (Không lời chào, không giải thích thêm)."""
-        return prompt
 
     @staticmethod
     def build_real_estate_listing_prompt(
-        raw_title: str, raw_desc: str, is_rental: bool = False
+        raw_title: str,
+        raw_desc: str,
+        is_rental: bool = False,
+        account_uid: Optional[str] = None,
     ) -> str:
-        angle = random.choice(REAL_ESTATE_ANGLES)
-        cliches_sample = ", ".join(
-            [
-                f'"{c}"'
-                for c in random.sample(
-                    FORBIDDEN_CLICHES, min(6, len(FORBIDDEN_CLICHES))
-                )
-            ]
-        )
-        sample_icons = " ".join(
-            random.sample(RANDOM_ICONS_POOL, min(4, len(RANDOM_ICONS_POOL)))
-        )
+        angle, persona, cliches_sample, sample_icons = _select_angle_and_persona(account_uid)
+        contact_rule = _build_contact_rule(is_rental=is_rental, include_telegram_on_sale=True)
+        rental_rule = _legal_rule(is_rental)
 
-        contact_rule = (
-            "5. Kêu gọi liên hệ (BẮT BUỘC): Cuối bài luôn phải có đầy đủ thông tin liên hệ chuẩn xác sau: "
-            '"📞 LH: 0375 155 525 (Zalo, WhatsApp) | Telegram: @dinhbinhnguyen". '
-            "Tuyệt đối không tự ý bịa số điện thoại khác hay bỏ thông tin Telegram."
-        )
-
-        if is_rental:
-            rental_rule = "- QUY ĐỊNH PHÁP LÝ (BẮT BUỘC): Đây là bài đăng CHO THUÊ BĐS. TUYỆT ĐỐI KHÔNG nhắc đến bất kỳ vấn đề pháp lý mua bán hay quyền sở hữu nào (như: mua bán vi bằng, sổ riêng xây dựng, sổ hồng, sổ đỏ, công chứng sang tên, đất thổ cư, quy hoạch...). Chỉ tập trung vào công năng, nội thất, tiện ích sinh hoạt, vị trí và giá thuê."
-        else:
-            rental_rule = "- QUY ĐỊNH PHÁP LÝ (BẮT BUỘC): Đây là bài đăng MUA BÁN BĐS. Trình bày rõ diện tích, vị trí, pháp lý nếu có."
-
-        prompt = f"""Bạn là chuyên gia viết bài BĐS chuẩn SEO Facebook, tuân thủ nghiêm ngặt chính sách và thuật toán chống spam của Meta.
+        return f"""Bạn là chuyên gia viết bài BĐS chuẩn SEO Facebook, tuân thủ nghiêm ngặt chính sách và thuật toán chống spam của Meta.
 
 Nhiệm vụ: Viết lại tin BĐS sau thành TIÊU ĐỀ (Title) và MÔ TẢ (Description) bài đăng Facebook.
 Góc nhìn thể hiện: {angle['name']} ({angle['description']}).
+Phong cách diễn đạt: {persona}
 
 YÊU CẦU TIÊU ĐỀ (Title):
 1. Độ dài: Tối đa 90 ký tự (BẮT BUỘC <= 90 ký tự, đếm cả khoảng trắng, tuyệt đối không viết dài hơn 90 ký tự).
@@ -205,9 +258,8 @@ DỮ LIỆU BẤT ĐỘNG SẢN GỐC:
 - Mô tả gốc: {raw_desc}
 
 ĐỊNH DẠNG TRẢ VỀ:
-Bắt buộc trả về đúng 1 JSON object hợp lệ duy nhất (không có lời mở đầu hay giải thích thêm, các dòng ngắt trong description dùng ký tự \\n):
+Bắt buộc trả về đúng 1 JSON object hợp lệ duy nhất với 2 trường "title" và "description" (không có lời mở đầu hay giải thích thêm):
 {{
   "title": "Tiêu đề dưới 90 ký tự",
   "description": "Nội dung bài viết đầy đủ..."
 }}"""
-        return prompt

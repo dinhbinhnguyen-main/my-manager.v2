@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from src.core.constants import BASE_DIR, CRM_IMAGES_DIR, DUMPS_DIR
 from src.db.database import init_db
-from src.db.repository import SettingRepository
+from src.db.repository import SettingRepository, recover_orphan_resources
 from src.redroid.manager import RedroidManager
 from src.automation.task_manager import task_manager
 from src.api.events import event_bus
@@ -27,7 +27,35 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if sys.platform == "darwin":
+        extra_paths = [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/Applications/Docker.app/Contents/Resources/bin",
+        ]
+        cur_parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+        for ep in reversed(extra_paths):
+            if ep not in cur_parts and os.path.isdir(ep):
+                cur_parts.insert(0, ep)
+        os.environ["PATH"] = os.pathsep.join(cur_parts)
+
+        if not os.environ.get("DOCKER_HOST") and not os.path.exists("/var/run/docker.sock"):
+            import glob
+
+            lima_candidates = glob.glob("/Volumes/*/lima-redroid") + [
+                os.path.expanduser("~/.lima"),
+                os.path.expanduser("~/lima-redroid"),
+            ]
+            for lh in lima_candidates:
+                redroid_dir = os.path.join(lh, "redroid")
+                if os.path.isdir(redroid_dir):
+                    os.environ.setdefault("LIMA_HOME", lh)
+                    os.environ["DOCKER_HOST"] = f"unix://{os.path.join(redroid_dir, 'sock', 'docker.sock')}"
+                    break
+
     init_db()
+    recover_orphan_resources(check_live_containers=False)
     # Sync REDROID_ADB_HOST setting into environment if persisted
     saved_host = SettingRepository.get("redroid_adb_host", "")
     if saved_host:

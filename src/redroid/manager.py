@@ -1,5 +1,6 @@
 """Redroid Container Lifecycle Manager."""
 
+import getpass
 import os
 import re
 import time
@@ -60,14 +61,22 @@ class RedroidManager:
 
     @staticmethod
     def get_containers_root_path() -> Path:
-        """Returns the containers root directory from settings DB or default DATA_DIR/containers."""
+        """Returns the containers root directory from settings DB (using native Lima VM ext4 path on macOS)."""
+        is_darwin = platform.system() == "Darwin"
+        lima_vm_default = Path(f"/home/{getpass.getuser()}.guest/redroid_containers")
         try:
             custom_path = SettingRepository.get("container", "").strip()
             if custom_path:
+                # On macOS Lima VM, mounting a host VirtioFS path (/Users/...) as /data breaks Android 12 Zygote
+                if is_darwin and (
+                    custom_path == str(DATA_DIR / "containers")
+                    or custom_path.startswith("/Users/")
+                ):
+                    return lima_vm_default
                 return Path(custom_path)
         except Exception as e:
             logger.warning(f"Could not read 'container' from settings: {e}")
-        return DATA_DIR / "containers"
+        return lima_vm_default if is_darwin else (DATA_DIR / "containers")
 
     @classmethod
     def get_container_storage_dir(cls, account_uid: str) -> Path:
@@ -261,6 +270,33 @@ class RedroidManager:
         self.stop_instance(oldest["container_name"])
         return True
 
+    def ensure_docker_ready(self, timeout_sec: float = 30.0) -> bool:
+        """Waits briefly for the Docker daemon (e.g. Lima VM on macOS) to accept connections."""
+        deadline = time.monotonic() + timeout_sec
+        first_warned = False
+        while True:
+            try:
+                res = subprocess.run(
+                    ["docker", "info", "--format", "{{.ServerVersion}}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if res.returncode == 0:
+                    return True
+                err = (res.stderr or "").strip()
+            except Exception as e:
+                err = str(e)
+
+            if time.monotonic() >= deadline:
+                logger.error(f"Docker daemon did not become ready within {int(timeout_sec)}s: {err}")
+                return False
+
+            if not first_warned:
+                logger.info(f"Waiting for Docker daemon / Lima VM to be ready ({err})...")
+                first_warned = True
+            time.sleep(2.0)
+
     def create_instance(
         self,
         account_uid: str,
@@ -271,6 +307,7 @@ class RedroidManager:
         max_concurrent: Optional[int] = None,
     ) -> RedroidInstance:
         """Spawns a new Redroid docker container with assigned device fingerprint, optional proxy, and Facebook APK."""
+        self.ensure_docker_ready(timeout_sec=30.0)
         account_uid = re.sub(r'[\'"\s]', "", str(account_uid))
         running_count = self.get_total_running_containers()
         limit = max_concurrent or MAX_CONCURRENT_REDROID_CONTAINERS
@@ -284,7 +321,14 @@ class RedroidManager:
                 raise RuntimeError(msg)
 
         if not device_profile:
-            device_profile = generate_device_profile()
+            persisted = DeviceProfileRepository.get_by_account_uid(account_uid)
+            if persisted:
+                device_profile = persisted
+                logger.info(
+                    f"Reusing persisted DeviceProfile '{device_profile.id}' ({device_profile.brand} {device_profile.model}) for UID {account_uid}"
+                )
+            else:
+                device_profile = generate_device_profile()
 
         DeviceProfileRepository.add(device_profile)
 
@@ -630,6 +674,7 @@ class RedroidManager:
         max_concurrent: Optional[int] = None,
     ):
         """Starts an existing Redroid container, acquires/configures proxy (if use_proxy=True), and updates DB status."""
+        self.ensure_docker_ready(timeout_sec=30.0)
         c_name, acc_uid = self.resolve_target(target)
 
         # Check if container exists in Docker
@@ -717,6 +762,15 @@ class RedroidManager:
         self.ensure_app_permissions(c_name)
         self.hide_virtual_keyboard(c_name)
         self.disable_system_animations(c_name)
+
+        if acc_uid and inst and inst.adb_port:
+            persisted_dp = (
+                DeviceProfileRepository.get_by_id(inst.device_profile_id)
+                if inst.device_profile_id
+                else None
+            ) or DeviceProfileRepository.get_by_account_uid(acc_uid)
+            if persisted_dp:
+                device_tweaks.apply_post_boot_fingerprint(inst.adb_port, persisted_dp)
 
         # Acquire and configure (or clear) proxy
         self._apply_proxy_for_container(c_name, acc_uid, inst, proxy_url, use_proxy)

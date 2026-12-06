@@ -3,16 +3,19 @@
 import json
 import logging
 import os
+import random
 import re
+import shutil
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import requests
 
 from src.core.constants import CRM_DB_PATH, CRM_IMAGES_DIR, CRM_SERVER_URL
-from src.db.repository import SettingRepository
+from src.db.repository import DeviceProfileRepository, PostHistoryRepository, SettingRepository
 from src.products.formatter import (
     CRM_ACCESS_TYPE_MAP,
     CRM_FURNITURE_MAP,
@@ -126,8 +129,79 @@ class CRMProductService:
             "source": "crm",
         }
 
+    def _select_smart_property_row(
+        self,
+        rows: List[Dict[str, Any]],
+        account_uid: Optional[str] = None,
+        target_group: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Filters out recently posted properties for `account_uid` / `target_group` (with safe relaxation)
+        and optionally prioritizes properties with the fewest posts in the last 7 days.
+        """
+        if not rows:
+            return None
+
+        try:
+            acc_days = int(SettingRepository.get("dedup_same_property_per_account_days", "14") or 14)
+        except Exception:
+            acc_days = 14
+        try:
+            grp_days = int(SettingRepository.get("dedup_same_property_in_group_days", "7") or 7)
+        except Exception:
+            grp_days = 7
+        prioritize_raw = SettingRepository.get("prioritize_least_posted_properties", "true")
+        prioritize_least = str(prioritize_raw).strip().lower() not in ("false", "0", "no", "off")
+
+        acc_excluded: set[str] = set()
+        grp_excluded: set[str] = set()
+        try:
+            if account_uid and acc_days > 0:
+                acc_excluded = PostHistoryRepository.get_recent_property_ids_for_account(account_uid, days=acc_days)
+            if target_group and grp_days > 0:
+                grp_excluded = PostHistoryRepository.get_recent_property_ids_for_group(target_group, days=grp_days)
+        except Exception as e:
+            logger.debug(f"PostHistory lookup skipped: {e}")
+
+        def _not_in(row_list: List[Dict[str, Any]], excluded: set[str]) -> List[Dict[str, Any]]:
+            if not excluded:
+                return row_list
+            return [
+                r for r in row_list
+                if str(r.get("id")) not in excluded and str(r.get("productCode") or "") not in excluded
+            ]
+
+        candidates = _not_in(rows, acc_excluded | grp_excluded)
+        if not candidates and grp_excluded:
+            candidates = _not_in(rows, grp_excluded)
+        if not candidates and acc_excluded:
+            candidates = _not_in(rows, acc_excluded)
+        if not candidates:
+            candidates = rows
+
+        if prioritize_least and len(candidates) > 1:
+            try:
+                counts = PostHistoryRepository.get_property_post_counts(days=7)
+                if counts:
+                    scored = [
+                        (counts.get(str(r.get("id")), counts.get(str(r.get("productCode") or ""), 0)), r)
+                        for r in candidates
+                    ]
+                    min_count = min(c for c, _ in scored)
+                    least_pool = [r for c, r in scored if c == min_count]
+                    if least_pool:
+                        return random.choice(least_pool)
+            except Exception as e:
+                logger.debug(f"Least-posted scoring skipped: {e}")
+
+        return random.choice(candidates)
+
     def get_random_crm_property(
-        self, transaction_type: str = "rental", allow_fallback: bool = True
+        self,
+        transaction_type: str = "rental",
+        allow_fallback: bool = True,
+        account_uid: Optional[str] = None,
+        target_group: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         self.sync_crm_database()
         conn = self._open_crm_db()
@@ -151,19 +225,19 @@ class CRMProductService:
                 WHERE status = 'SELLING'
                   AND approvalStatus = 'APPROVED'
                   AND UPPER(transactionType) IN ({placeholders})
-                ORDER BY RANDOM()
-                LIMIT 1
                 """,
                 target_types,
             )
-            row = cursor.fetchone()
-            if not row and allow_fallback:
+            rows = [dict(r) for r in cursor.fetchall()]
+            if not rows and allow_fallback:
                 logger.warning(f"No CRM property matching {target_types}; falling back to any active selling property.")
                 cursor.execute(
-                    "SELECT * FROM Property WHERE status = 'SELLING' AND approvalStatus = 'APPROVED' ORDER BY RANDOM() LIMIT 1"
+                    "SELECT * FROM Property WHERE status = 'SELLING' AND approvalStatus = 'APPROVED'"
                 )
-                row = cursor.fetchone()
-            return self._format_crm_property_row(dict(row)) if row else None
+                rows = [dict(r) for r in cursor.fetchall()]
+
+            chosen = self._select_smart_property_row(rows, account_uid=account_uid, target_group=target_group)
+            return self._format_crm_property_row(chosen) if chosen else None
         except Exception as e:
             logger.error(f"Error querying CRM Property: {e}")
             return None
@@ -267,9 +341,17 @@ class CRMProductService:
         finally:
             conn.close()
 
-    def get_random_product_for_account(self, account: Any, allow_fallback: bool = True) -> Optional[Dict[str, Any]]:
+    def get_random_product_for_account(
+        self, account: Any, allow_fallback: bool = True, target_group: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         trans_type = getattr(account, "transaction_type", "rental") or "rental"
-        return self.get_random_crm_property(transaction_type=trans_type, allow_fallback=allow_fallback)
+        account_uid = getattr(account, "uid", None)
+        return self.get_random_crm_property(
+            transaction_type=trans_type,
+            allow_fallback=allow_fallback,
+            account_uid=account_uid,
+            target_group=target_group,
+        )
 
     def get_random_active_product(
         self, category: str = "real_estate", transaction_type: str = "rental", allow_fallback: bool = True
@@ -279,7 +361,29 @@ class CRMProductService:
     def get_random_active_real_estate(self, transaction_type: str = "rental") -> Optional[Dict[str, Any]]:
         return self.get_random_crm_property(transaction_type=transaction_type)
 
-    def get_product_images(self, product_id: str, is_watermark: bool = True) -> List[str]:
+    def _prune_stale_session_watermarks(self, wm_dir: Path, max_age_seconds: int = 7200) -> None:
+        """Removes temporary per-session watermark directories older than `max_age_seconds`."""
+        if not wm_dir.exists():
+            return
+        cutoff = time.time() - max_age_seconds
+        try:
+            for entry in wm_dir.iterdir():
+                if entry.is_dir() and entry.name.startswith("s_"):
+                    try:
+                        if entry.stat().st_mtime < cutoff:
+                            shutil.rmtree(entry, ignore_errors=True)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def get_product_images(
+        self,
+        product_id: str,
+        is_watermark: bool = True,
+        account_uid: Optional[str] = None,
+        unique_session: Optional[bool] = None,
+    ) -> List[str]:
         """Downloads and optionally watermarks images for a CRM Property ID or productCode."""
         self.sync_crm_database()
         conn = self._open_crm_db()
@@ -353,11 +457,33 @@ class CRMProductService:
             safe_code = re.sub(r"[^\w\-_\.]", "_", str(code_label))
             wm_dir = self._crm_images_dir / "watermarked" / safe_code
             contact_name = SettingRepository.get("contact_name", "Đ. Bình")
-            contact_phone = SettingRepository.get("contact_phone", "0375 155 525")
+            contact_phone = SettingRepository.get("contact_phone", "0375155525")
+
+            if unique_session is None:
+                pert_setting = SettingRepository.get("per_session_image_perturbation", "true")
+                use_unique = str(pert_setting).strip().lower() not in ("false", "0", "no", "off")
+            else:
+                use_unique = bool(unique_session)
+
+            device_profile = DeviceProfileRepository.get_by_account_uid(account_uid) if account_uid else None
+            if use_unique:
+                self._prune_stale_session_watermarks(wm_dir)
+                uid_tag = re.sub(r"[^\w\-]", "", str(account_uid or "anon"))[:20] or "anon"
+                session_dir = wm_dir / f"s_{uid_tag}_{uuid.uuid4().hex[:8]}"
+            else:
+                session_dir = wm_dir
 
             for src in local_files:
-                dest_p = wm_dir / f"wm_{Path(src).name}"
-                if apply_watermark_to_image(src, str(dest_p), contact_name=contact_name, contact_phone=contact_phone):
+                dest_name = f"wm_{Path(src).stem}.jpg" if use_unique else f"wm_{Path(src).name}"
+                dest_p = session_dir / dest_name
+                if apply_watermark_to_image(
+                    src,
+                    str(dest_p),
+                    contact_name=contact_name,
+                    contact_phone=contact_phone,
+                    unique_session=use_unique,
+                    device_profile=device_profile,
+                ):
                     watermarked_files.append(str(dest_p.resolve()))
                 else:
                     watermarked_files.append(src)

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Set
 
 from src.core.models import Account, AccountStatus
-from src.db.repository import AccountRepository
+from src.db.repository import AccountRepository, PostHistoryRepository
 from src.automation.base_automator import BaseAutomator
 from src.automation.checkpoint_handler import CheckpointDetector
 from src.products import CRMProductService
@@ -603,7 +603,9 @@ class FBMarketplaceShareAction:
         image_paths: List[str],
         transaction_type: str = "sale",
         location: str = "Da Lat",
-        share_groups_count: int = 20
+        share_groups_count: int = 20,
+        property_id: Optional[str] = None,
+        product_code: Optional[str] = None,
     ) -> bool:
         """Executes full 11-step Marketplace Listing & Group Cross-Sharing pipeline."""
         logger.info(f"Starting 11-Step Marketplace Listing for {self.account.uid} (Trans: '{transaction_type}')...")
@@ -659,6 +661,19 @@ class FBMarketplaceShareAction:
             current_step = "step_11_publish"
             step_11_publish(self.automator, timeout=25)
 
+            try:
+                PostHistoryRepository.record_post(
+                    account_uid=self.account.uid,
+                    property_id=str(property_id or "custom"),
+                    product_code=product_code,
+                    action_name="list_marketplace_share",
+                    target_group=location,
+                    post_type="marketplace",
+                    title=title,
+                )
+            except Exception as he:
+                logger.warning(f"Failed to record post_history for {self.account.uid}: {he}")
+
             is_success = True
             logger.info(f"🎉 Successfully completed Marketplace listing & cross-sharing for {self.account.uid}!")
             return True
@@ -694,6 +709,7 @@ class FBMarketplaceShareAction:
         description: str = custom_content or "Bán đất nghỉ dưỡng view thung lũng tại Đà Lạt."
         price: str = "1000000"
 
+        product = None
         if use_v1_product:
             product = self.v1_bridge.get_random_product_for_account(self.account)
             if product:
@@ -702,7 +718,9 @@ class FBMarketplaceShareAction:
                 trans_type = "rental" if is_rental else "sale"
 
                 if use_ai:
-                    ai_t, ai_d = self.ai_service.rewrite_real_estate_listing(raw_title, raw_desc, is_rental=is_rental)
+                    ai_t, ai_d = self.ai_service.rewrite_real_estate_listing(
+                        raw_title, raw_desc, is_rental=is_rental, account_uid=self.account.uid
+                    )
                     t_clean = str(ai_t).strip() if ai_t else ""
                     if t_clean and not t_clean.lower().startswith("```") and len(t_clean) >= 5:
                         title = t_clean[:90].strip()
@@ -719,7 +737,9 @@ class FBMarketplaceShareAction:
                     description = raw_desc
 
                 if not images:
-                    images = self.v1_bridge.get_product_images(str(product.get("id")))[:5]
+                    images = self.v1_bridge.get_product_images(
+                        str(product.get("id")), account_uid=self.account.uid
+                    )[:5]
 
                 raw_price = product.get("price", 1000000)
                 unit = str(product.get("unit", "")).lower()
@@ -741,5 +761,7 @@ class FBMarketplaceShareAction:
             image_paths=images,
             transaction_type=trans_type,
             location=location,
-            share_groups_count=share_groups_count
+            share_groups_count=share_groups_count,
+            property_id=str(product.get("id")) if product else None,
+            product_code=(product.get("product_code") or product.get("pid")) if product else None,
         )

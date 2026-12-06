@@ -80,6 +80,11 @@ impl SidecarState {
     }
 
     pub fn start_and_watch(&self, app: AppHandle) {
+        #[cfg(target_os = "macos")]
+        thread::spawn(|| {
+            ensure_macos_lima_running();
+        });
+
         self.spawn_sidecar(&app);
 
         let inner_ref = Arc::clone(&self.inner);
@@ -218,9 +223,50 @@ impl SidecarState {
     }
 
     pub fn shutdown(&self) {
-        self.shutting_down.store(true, Ordering::SeqCst);
+        if self.shutting_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
         self.stop_sidecar();
+        #[cfg(target_os = "macos")]
+        stop_macos_lima_vm();
     }
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_macos_lima_running() {
+    let (lima_home, _) = crate::host_tools::resolve_macos_lima_env();
+    let Some(lh) = lima_home else {
+        return;
+    };
+    let sock = PathBuf::from(&lh).join("redroid").join("sock").join("docker.sock");
+    if sock.exists() {
+        // Check if limactl reports Running; if socket exists and VM is running, skip start
+        let mut chk = Command::new("limactl");
+        chk.args(["list", "--format", "{{.Name}} {{.Status}}"]);
+        crate::host_tools::apply_macos_path(&mut chk);
+        if let Ok(out) = chk.output() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            if txt.lines().any(|l| l.trim() == "redroid Running") {
+                return;
+            }
+        }
+    }
+    let mut start_cmd = Command::new("limactl");
+    start_cmd.args(["start", "redroid"]);
+    crate::host_tools::apply_macos_path(&mut start_cmd);
+    let _ = start_cmd.output();
+}
+
+#[cfg(target_os = "macos")]
+fn stop_macos_lima_vm() {
+    let (lima_home, _) = crate::host_tools::resolve_macos_lima_env();
+    if lima_home.is_none() {
+        return;
+    }
+    let mut stop_cmd = Command::new("limactl");
+    stop_cmd.args(["stop", "redroid"]);
+    crate::host_tools::apply_macos_path(&mut stop_cmd);
+    let _ = stop_cmd.output();
 }
 
 fn spawn_into_inner(inner: &Arc<Mutex<SidecarInner>>) {
@@ -266,6 +312,11 @@ fn spawn_into_inner(inner: &Arc<Mutex<SidecarInner>>) {
     #[cfg(unix)]
     {
         cmd.process_group(0);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        crate::host_tools::apply_macos_path(&mut cmd);
     }
 
     #[cfg(target_os = "windows")]

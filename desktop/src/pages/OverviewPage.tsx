@@ -19,10 +19,32 @@ interface RotationPlan {
   buckets: Record<string, AccountItem[]>;
 }
 
+interface PostHistorySummary {
+  posts_today: number;
+  posts_7d: number;
+  unique_properties_7d: number;
+  top_properties: {
+    property_id: string;
+    product_code: string;
+    count: number;
+    last_posted_at: string;
+  }[];
+  recent_posts: {
+    id: number;
+    account_uid: string;
+    property_id: string;
+    product_code: string | null;
+    action_name: string;
+    target_group: string | null;
+    title: string | null;
+    created_at: string;
+  }[];
+}
+
 interface OverviewPageProps {
   baseUrl: string | null;
   sidecarOnline: boolean;
-  summary: DashboardSummary | null;
+  summary: (DashboardSummary & { post_history?: PostHistorySummary }) | null;
   health: HealthResponse | null;
   activeRunsCount: number;
   sseConnected: boolean;
@@ -290,6 +312,89 @@ export function OverviewPage({
           })}
         </div>
       </div>
+
+      {summary?.post_history && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                CRM Inventory Coverage (7 Days)
+              </h2>
+              <p className="text-xs text-slate-400">
+                Posts today:{" "}
+                <strong className="text-emerald-400">
+                  {summary.post_history.posts_today}
+                </strong>{" "}
+                · Posts (7d):{" "}
+                <strong className="text-blue-400">
+                  {summary.post_history.posts_7d}
+                </strong>{" "}
+                · Unique properties covered:{" "}
+                <strong className="text-amber-400">
+                  {summary.post_history.unique_properties_7d}
+                </strong>
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="mb-2 text-xs font-medium text-slate-300">
+                Top Posted Properties (7d)
+              </div>
+              {summary.post_history.top_properties.length === 0 ? (
+                <div className="text-xs text-slate-500">No posts recorded yet.</div>
+              ) : (
+                <div className="space-y-1.5 text-xs">
+                  {summary.post_history.top_properties.map((tp) => (
+                    <div
+                      key={tp.property_id}
+                      className="flex items-center justify-between rounded border border-slate-800/80 px-2.5 py-1.5"
+                    >
+                      <span className="font-mono text-slate-200">
+                        {tp.product_code || tp.property_id}
+                      </span>
+                      <span className="rounded bg-blue-500/20 px-1.5 py-0.5 text-[10px] font-medium text-blue-300">
+                        {tp.count} posts
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div className="mb-2 text-xs font-medium text-slate-300">
+                Recent Published Posts
+              </div>
+              {summary.post_history.recent_posts.length === 0 ? (
+                <div className="text-xs text-slate-500">No recent posts.</div>
+              ) : (
+                <div className="space-y-1.5 text-xs">
+                  {summary.post_history.recent_posts.slice(0, 5).map((rp) => (
+                    <div
+                      key={rp.id}
+                      className="flex items-center justify-between gap-2 rounded border border-slate-800/80 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-slate-200">
+                          {rp.title || rp.product_code || rp.property_id}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-slate-400">
+                          {rp.account_uid} · {rp.target_group || rp.action_name}
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono text-[10px] text-emerald-400">
+                        {rp.product_code || rp.property_id}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

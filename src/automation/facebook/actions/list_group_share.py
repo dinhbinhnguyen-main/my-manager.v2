@@ -5,6 +5,7 @@ from typing import List, Optional
 
 from src.ai.gemini_service import GeminiService
 from src.automation.base_automator import BaseAutomator
+from src.db.repository import PostHistoryRepository
 from src.automation.checkpoint_handler import CheckpointDetector, check_and_handle_identity_confirmation
 from src.automation.facebook.ui import (
     check_and_click_buy_sell_tab,
@@ -76,6 +77,8 @@ class FBGroupShareAction:
         location: str = "Da Lat",
         max_share_groups: int = 5,
         transaction_type: Optional[str] = None,
+        property_id: Optional[str] = None,
+        product_code: Optional[str] = None,
     ) -> bool:
         """Executes full 7-step Buy/Sell Group Listing & Top-Group Cross Sharing pipeline."""
         logger.info(f"Starting 7-Step Group Share pipeline for {self.account.uid} on Group '{group_id}'...")
@@ -137,6 +140,19 @@ class FBGroupShareAction:
             current_step = "step_7_click_publish_or_done"
             click_publish_or_done(self.automator, timeout=20)
 
+            try:
+                PostHistoryRepository.record_post(
+                    account_uid=self.account.uid,
+                    property_id=str(property_id or "custom"),
+                    product_code=product_code,
+                    action_name="list_group_share",
+                    target_group=str(group_id),
+                    post_type="listing",
+                    title=title,
+                )
+            except Exception as he:
+                logger.warning(f"Failed to record post_history for {self.account.uid}: {he}")
+
             is_success = True
             logger.info(f"Successfully published 7-step Group Share listing for {self.account.uid}!")
             return True
@@ -173,7 +189,9 @@ class FBGroupShareAction:
             is_rental = str(product.get("transaction_type")) in ("rental", "1")
 
             if use_ai:
-                ai_t, ai_d = self.ai_service.rewrite_real_estate_listing(raw_title, raw_desc, is_rental=is_rental)
+                ai_t, ai_d = self.ai_service.rewrite_real_estate_listing(
+                    raw_title, raw_desc, is_rental=is_rental, account_uid=self.account.uid
+                )
                 t_clean = str(ai_t).strip() if ai_t else ""
                 title = (
                     t_clean[:90].strip()
@@ -190,7 +208,9 @@ class FBGroupShareAction:
                 title = raw_title[:90].strip() or "BẤT ĐỘNG SẢN GIÁ TỐT"
                 description = raw_desc
 
-            images = self.v1_bridge.get_product_images(str(product.get("id")))[:5]
+            images = self.v1_bridge.get_product_images(
+                str(product.get("id")), account_uid=self.account.uid
+            )[:5]
             raw_price = product.get("price", 1000000)
             unit = str(product.get("unit", "")).lower()
             try:
@@ -221,4 +241,6 @@ class FBGroupShareAction:
             location="Da Lat",
             max_share_groups=share_groups_count,
             transaction_type=trans_type,
+            property_id=str(product.get("id")) if (use_v1_product and product) else None,
+            product_code=(product.get("product_code") or product.get("pid")) if (use_v1_product and product) else None,
         )

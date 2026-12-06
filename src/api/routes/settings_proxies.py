@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from src.ai.gemini_service import GeminiService
 from src.core.models import Proxy, ProxyStatus
 from src.db.repository import ProxyRepository, SettingRepository
 from src.proxy.service import ProxyService
@@ -20,6 +21,13 @@ class ProxyCreateRequest(BaseModel):
 
 class SettingsUpdateRequest(BaseModel):
     settings: Dict[str, Any]
+
+
+class AITestRequest(BaseModel):
+    model: Optional[str] = None
+    title: Optional[str] = None
+    description: Optional[str] = None
+    is_rental: bool = True
 
 
 @router.get("/proxies")
@@ -100,3 +108,31 @@ def update_settings(req: SettingsUpdateRequest):
         if k == "redroid_adb_host" and val_str:
             os.environ["REDROID_ADB_HOST"] = val_str
     return {"updated": list(req.settings.keys())}
+
+
+@router.get("/ai/models")
+def list_ai_models(refresh: bool = Query(False)):
+    gemini = GeminiService()
+    catalog = gemini.get_models_catalog(force_refresh=refresh)
+    return {
+        "items": catalog["items"],
+        "source": catalog["source"],
+        "error": catalog["error"],
+        "current": {
+            "gemini_model": gemini.get_primary_model(),
+            "gemini_vision_model": gemini.get_vision_model(),
+            "gemini_fallback_model": gemini.get_fallback_model(),
+        },
+    }
+
+
+@router.post("/ai/test")
+def test_ai_generation(req: Optional[AITestRequest] = None):
+    gemini = GeminiService()
+    payload = req or AITestRequest()
+    return gemini.test_connection(
+        model_override=payload.model,
+        title=payload.title,
+        description=payload.description,
+        is_rental=payload.is_rental,
+    )

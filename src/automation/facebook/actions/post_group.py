@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from typing import List, Optional
 from src.core.models import Account, AccountStatus
-from src.db.repository import AccountRepository
+from src.db.repository import AccountRepository, PostHistoryRepository
 from src.automation.base_automator import BaseAutomator
 from src.automation.checkpoint_handler import CheckpointDetector
 
@@ -91,6 +91,18 @@ class FBPostGroupAction:
             # Click POST button
             self.automator.click_element(text="POST") or self.automator.click_element(text="ĐĂNG") or self.automator.click_element(text="Post")
             self.automator.smart_sleep(5.0, 8.0)
+
+            try:
+                PostHistoryRepository.record_post(
+                    account_uid=self.account.uid,
+                    property_id="custom",
+                    action_name="post_group",
+                    target_group=str(group_id),
+                    post_type="discussion",
+                    title=content.splitlines()[0][:120] if content else None,
+                )
+            except Exception as he:
+                logger.warning(f"Failed to record post_history for {self.account.uid}: {he}")
 
             logger.info(f"Successfully posted to group {group_id} for account {self.account.uid}")
             return True

@@ -82,12 +82,20 @@ def _run_container_or_adb_sh(
 
 
 def apply_post_boot_fingerprint(adb_port: int, profile: DeviceProfile) -> None:
-    """Applies runtime properties and android_id via ADB after Redroid boots."""
+    """Applies runtime properties (android_id, locale, timezone, VN SIM carrier) via ADB after Redroid boots."""
     adb_target = get_adb_target(adb_port)
     time.sleep(3)
     subprocess.run(["adb", "connect", adb_target], capture_output=True)
+    shell_script = (
+        f"settings put secure android_id {profile.android_id}; "
+        f"setprop persist.sys.timezone '{profile.timezone}'; "
+        f"setprop persist.sys.locale '{profile.locale}'; "
+        f"setprop gsm.sim.operator.alpha '{profile.sim_operator_name}'; "
+        f"setprop gsm.sim.operator.numeric '{profile.sim_operator_numeric}'; "
+        f"setprop gsm.sim.operator.iso-country '{profile.sim_country_iso}'"
+    )
     subprocess.run(
-        ["adb", "-s", adb_target, "shell", f"settings put secure android_id {profile.android_id}"],
+        ["adb", "-s", adb_target, "shell", shell_script],
         capture_output=True,
     )
 
@@ -133,22 +141,24 @@ def disable_system_animations(target: str, resolve_target_fn: Callable[[str], Tu
 
 
 def ensure_app_permissions(container_name: str, package_name: str = FB_KATANA_PACKAGE) -> bool:
-    """Ensures app sandbox directory ownership and media storage permissions inside container."""
+    """Ensures app sandbox directory ownership (CE + DE) and media storage permissions inside container."""
     script = f"""
-    UID_LINE=$(grep 'name="{package_name}"' /data/system/packages.xml 2>/dev/null)
-    if [ -n "$UID_LINE" ]; then
-        APP_UID=$(echo "$UID_LINE" | sed -n 's/.*userId="\\([0-9]*\\)".*/\\1/p')
-        if [ -n "$APP_UID" ]; then
-            chown -R $APP_UID:$APP_UID /data/data/{package_name} 2>/dev/null
-            chmod 700 /data/data/{package_name} 2>/dev/null
-            if [ -d /data/user_de/0/{package_name} ]; then
-                chown -R $APP_UID:$APP_UID /data/user_de/0/{package_name} 2>/dev/null
-                chmod 700 /data/user_de/0/{package_name} 2>/dev/null
-            fi
-            if [ -d /data/misc/profiles/cur/0/{package_name} ]; then
-                chown -R $APP_UID:$APP_UID /data/misc/profiles/cur/0/{package_name} 2>/dev/null
-                chmod 700 /data/misc/profiles/cur/0/{package_name} 2>/dev/null
-            fi
+    APP_UID=$(awk '$1=="{package_name}"{{print $2; exit}}' /data/system/packages.list 2>/dev/null)
+    if [ -z "$APP_UID" ]; then
+        UID_LINE=$(grep 'name="{package_name}"' /data/system/packages.xml 2>/dev/null)
+        if [ -n "$UID_LINE" ]; then
+            APP_UID=$(echo "$UID_LINE" | sed -n 's/.*userId="\\([0-9]*\\)".*/\\1/p')
+        fi
+    fi
+    if [ -n "$APP_UID" ]; then
+        mkdir -p /data/data/{package_name} /data/user_de/0/{package_name} 2>/dev/null
+        chown -R $APP_UID:$APP_UID /data/data/{package_name} 2>/dev/null
+        chmod 700 /data/data/{package_name} 2>/dev/null
+        chown -R $APP_UID:$APP_UID /data/user_de/0/{package_name} 2>/dev/null
+        chmod 700 /data/user_de/0/{package_name} 2>/dev/null
+        if [ -d /data/misc/profiles/cur/0/{package_name} ]; then
+            chown -R $APP_UID:$APP_UID /data/misc/profiles/cur/0/{package_name} 2>/dev/null
+            chmod 700 /data/misc/profiles/cur/0/{package_name} 2>/dev/null
         fi
     fi
     mkdir -p /data/media/0/DCIM/Camera /data/media/0/Pictures /data/media/0/Download 2>/dev/null

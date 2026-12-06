@@ -7,6 +7,7 @@ import {
   Save,
   CheckCircle2,
   AlertTriangle,
+  Sparkles,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { Modal } from "../components/Modal";
@@ -19,6 +20,22 @@ interface ProxyRow {
   status: string;
   assigned_account_uid: string | null;
   current_proxy_http: string | null;
+}
+
+interface AIModelOption {
+  id: string;
+  display_name: string;
+  group: string;
+}
+
+interface AITestResult {
+  ok: boolean;
+  model_used: string;
+  fallback_triggered: boolean;
+  latency_ms: number;
+  sample_title: string;
+  sample_description: string;
+  error: string | null;
 }
 
 interface SettingsProxiesPageProps {
@@ -34,6 +51,13 @@ const SETTING_KEYS = [
   { key: "max_concurrent_containers", label: "Max Concurrent Containers", type: "text" },
   { key: "contact_name", label: "Contact Name", type: "text" },
   { key: "contact_phone", label: "Contact Phone", type: "text" },
+  { key: "contact_telegram", label: "Contact Telegram", type: "text" },
+];
+
+const AI_MODEL_FIELDS = [
+  { key: "gemini_model", label: "Primary Text Model", fallbackDefault: "gemini-3.8-flash" },
+  { key: "gemini_vision_model", label: "Vision Multimodal Model", fallbackDefault: "gemini-4-hydrogen" },
+  { key: "gemini_fallback_model", label: "Fallback Model (429/503)", fallbackDefault: "gemini-3.5-flash-lite" },
 ];
 
 export function SettingsProxiesPage({
@@ -43,10 +67,31 @@ export function SettingsProxiesPage({
 }: SettingsProxiesPageProps) {
   const [proxies, setProxies] = useState<ProxyRow[]>([]);
   const [settings, setSettings] = useState<Record<string, string>>({});
+  const [aiModels, setAiModels] = useState<AIModelOption[]>([]);
+  const [aiModelSource, setAiModelSource] = useState<string>("");
+  const [aiTesting, setAiTesting] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<AITestResult | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [proxyName, setProxyName] = useState("Proxy");
   const [urlsText, setUrlsText] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+
+  const loadAiModels = async (refresh = false) => {
+    if (!baseUrl || !sidecarOnline) return;
+    try {
+      const mRes = await apiFetch<{ items: AIModelOption[]; source: string; error?: string | null }>(
+        baseUrl,
+        `/api/ai/models?refresh=${refresh}`
+      );
+      setAiModels(mRes.items || []);
+      setAiModelSource(mRes.source || "");
+      if (refresh && mRes.error) {
+        setNotice(`AI model refresh note: ${mRes.error}`);
+      }
+    } catch (e) {
+      setNotice(String(e));
+    }
+  };
 
   const loadAll = async () => {
     if (!baseUrl || !sidecarOnline) return;
@@ -57,6 +102,7 @@ export function SettingsProxiesPage({
       ]);
       setProxies(pRes.items);
       setSettings(sRes.settings);
+      await loadAiModels(false);
     } catch (e) {
       setNotice(String(e));
     }
@@ -117,6 +163,26 @@ export function SettingsProxiesPage({
       body: JSON.stringify({ settings }),
     });
     setNotice("System settings saved.");
+  };
+
+  const handleTestAi = async () => {
+    if (!baseUrl) return;
+    setAiTesting(true);
+    setAiTestResult(null);
+    try {
+      const res = await apiFetch<AITestResult>(baseUrl, "/api/ai/test", {
+        method: "POST",
+        body: JSON.stringify({
+          model: settings.gemini_model || undefined,
+          is_rental: true,
+        }),
+      });
+      setAiTestResult(res);
+    } catch (e) {
+      setNotice(String(e));
+    } finally {
+      setAiTesting(false);
+    }
   };
 
   return (
@@ -244,6 +310,106 @@ export function SettingsProxiesPage({
                 />
               </label>
             ))}
+          </div>
+
+          <div className="mt-5 border-t border-slate-800 pt-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-white">
+                  Gemini AI Models {aiModelSource ? `(${aiModelSource})` : ""}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Select from live API models or enter a custom model ID.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => loadAiModels(true)}
+                  className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                >
+                  <RefreshCw size={12} /> Refresh Models
+                </button>
+                <button
+                  onClick={handleTestAi}
+                  disabled={aiTesting}
+                  className="flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-950/40 px-2.5 py-1 text-[11px] font-medium text-indigo-300 hover:bg-indigo-900/50 disabled:opacity-50"
+                >
+                  <Sparkles size={12} /> {aiTesting ? "Testing..." : "Test AI"}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {AI_MODEL_FIELDS.map((field) => {
+                const currentVal = settings[field.key] || field.fallbackDefault;
+                const hasInList = aiModels.some((m) => m.id === currentVal);
+                return (
+                  <div key={field.key} className="space-y-1">
+                    <label className="block text-slate-400">{field.label}</label>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      <select
+                        value={hasInList ? currentVal : "__custom__"}
+                        onChange={(e) => {
+                          if (e.target.value !== "__custom__") {
+                            setSettings((s) => ({ ...s, [field.key]: e.target.value }));
+                          }
+                        }}
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100"
+                      >
+                        {!hasInList && (
+                          <option value="__custom__">Custom ({currentVal})</option>
+                        )}
+                        {aiModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            [{m.group}] {m.id}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={currentVal}
+                        onChange={(e) =>
+                          setSettings((s) => ({ ...s, [field.key]: e.target.value }))
+                        }
+                        placeholder={field.fallbackDefault}
+                        className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-100"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {aiTestResult && (
+              <div
+                className={`mt-3 rounded-lg border p-3 text-[11px] ${
+                  aiTestResult.ok
+                    ? "border-emerald-500/30 bg-emerald-950/20 text-emerald-200"
+                    : "border-rose-500/30 bg-rose-950/20 text-rose-200"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                  <span>
+                    {aiTestResult.ok ? "AI Test Passed" : "AI Test Failed"} — Model:{" "}
+                    <span className="font-mono">{aiTestResult.model_used}</span>
+                    {aiTestResult.fallback_triggered ? " (Fallback)" : ""}
+                  </span>
+                  <span className="font-mono text-slate-300">
+                    {aiTestResult.latency_ms} ms
+                  </span>
+                </div>
+                {aiTestResult.error ? (
+                  <p className="mt-1 text-rose-300">{aiTestResult.error}</p>
+                ) : (
+                  <div className="mt-2 space-y-1 text-slate-200">
+                    <p className="font-medium text-white">{aiTestResult.sample_title}</p>
+                    <p className="whitespace-pre-line text-slate-300">
+                      {aiTestResult.sample_description}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

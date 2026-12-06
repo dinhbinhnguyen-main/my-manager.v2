@@ -5,7 +5,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 from src.core.constants import MAX_CONCURRENT_REDROID_CONTAINERS
-from src.db.repository import AccountRepository, ProxyRepository, SettingRepository
+from src.db.repository import AccountRepository, PostHistoryRepository, ProxyRepository, SettingRepository
 from src.redroid.manager import RedroidManager
 from src.automation.daily_rotation import get_daily_rotation_plan, execute_daily_rotation
 from src.automation.execution_service import run_group_scrcpy_queue
@@ -45,11 +45,23 @@ def get_dashboard_summary():
         SettingRepository.get("max_concurrent_containers", str(MAX_CONCURRENT_REDROID_CONTAINERS))
         or MAX_CONCURRENT_REDROID_CONTAINERS
     )
+    try:
+        post_history = PostHistoryRepository.get_coverage_summary()
+    except Exception:
+        post_history = {
+            "posts_today": 0,
+            "posts_7d": 0,
+            "unique_properties_7d": 0,
+            "top_properties": [],
+            "recent_posts": [],
+        }
+
     return {
         "accounts": account_counts,
         "proxies": proxy_counts,
         "containers": {"running": running_containers, "max": max_containers},
         "active_runs": task_manager.active_count(),
+        "post_history": post_history,
     }
 
 

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Set, Tuple
 
 from src.core.models import Account, AccountStatus
-from src.db.repository import AccountRepository
+from src.db.repository import AccountRepository, PostHistoryRepository
 from src.automation.base_automator import BaseAutomator
 from src.automation.checkpoint_handler import CheckpointDetector, check_and_handle_identity_confirmation
 from src.products import CRMProductService
@@ -952,7 +952,9 @@ class FBDiscussionGroupAction:
         image_paths: Optional[List[str]] = None,
         group_id: Optional[str] = None,
         transaction_type: Optional[str] = "rental",
-        max_scrolls: int = 2
+        max_scrolls: int = 2,
+        property_id: Optional[str] = None,
+        product_code: Optional[str] = None,
     ) -> bool:
         """Executes full 10-step Facebook Discussion Group pipeline."""
         logger.info(f"Starting 10-Step Discussion Group post pipeline for {self.account.uid} (Trans: '{transaction_type}')...")
@@ -1029,6 +1031,19 @@ class FBDiscussionGroupAction:
             current_step = "step_10_click_post_button"
             click_post_button(self.automator, timeout=25)
 
+            try:
+                PostHistoryRepository.record_post(
+                    account_uid=self.account.uid,
+                    property_id=str(property_id or "custom"),
+                    product_code=product_code,
+                    action_name="discussion_group",
+                    target_group=str(group_id) if group_id else "random_group",
+                    post_type="discussion",
+                    title=content.splitlines()[0][:120] if content else None,
+                )
+            except Exception as he:
+                logger.warning(f"Failed to record post_history for {self.account.uid}: {he}")
+
             is_success = True
             logger.info(f"✅ Successfully completed Discussion Group action for account {self.account.uid}!")
             return True
@@ -1065,9 +1080,10 @@ class FBDiscussionGroupAction:
 
         images: List[str] = list(image_paths or [])
         content: str = ""
+        product = None
 
         if use_v1_product:
-            product = self.v1_bridge.get_random_product_for_account(self.account)
+            product = self.v1_bridge.get_random_product_for_account(self.account, target_group=group_id)
             if not product:
                 logger.warning(f"No active product found for category '{category}', transaction_type '{trans_type}' in v1 DB. Using fallback content.")
                 content = custom_content or "Thảo luận chia sẻ bất động sản chính chủ Đà Lạt."
@@ -1081,11 +1097,15 @@ class FBDiscussionGroupAction:
                 is_rental = trans_type == "rental"
                 raw_title, raw_desc = self.v1_bridge.format_product_summary(product)
                 if not images:
-                    images = self.v1_bridge.get_product_images(str(product.get("id")))[:5]
+                    images = self.v1_bridge.get_product_images(
+                        str(product.get("id")), account_uid=self.account.uid
+                    )[:5]
 
                 if use_ai:
                     logger.info(f"Calling Gemini AI to rewrite discussion post (is_rental={is_rental})...")
-                    rewritten = self.ai_service.rewrite_real_estate_post(raw_title, raw_desc, is_rental=is_rental)
+                    rewritten = self.ai_service.rewrite_real_estate_post(
+                        raw_title, raw_desc, is_rental=is_rental, account_uid=self.account.uid
+                    )
                     if rewritten and len(rewritten.strip()) >= 15 and not rewritten.strip().startswith("```"):
                         content = rewritten.strip()
                     else:
@@ -1102,5 +1122,7 @@ class FBDiscussionGroupAction:
             content=content,
             image_paths=images,
             group_id=group_id,
-            transaction_type=trans_type
+            transaction_type=trans_type,
+            property_id=str(product.get("id")) if product else None,
+            product_code=(product.get("product_code") or product.get("pid")) if product else None,
         )

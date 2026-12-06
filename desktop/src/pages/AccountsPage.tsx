@@ -9,22 +9,45 @@ import {
   ShieldCheck,
   Monitor,
   RefreshCw,
+  Copy,
+  Check,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { TotpBadge } from "../components/TotpBadge";
 import { Modal } from "../components/Modal";
 
 interface AccountRow {
+  id?: number | null;
   uid: string;
   username: string | null;
+  password?: string;
   two_fa: string | null;
   email: string | null;
+  email_password?: string | null;
   status: string;
   group_id: number;
+  rotation_day?: number | null;
   category: string;
   transaction_type: string;
   note: string | null;
+  proxy_id?: number | null;
+  container_id?: string | null;
+  device_profile_id?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
+
+const WEEKDAY_NAMES = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+];
 
 interface AccountsPageProps {
   baseUrl: string | null;
@@ -66,7 +89,17 @@ export function AccountsPage({
 
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [targetGroup, setTargetGroup] = useState(0);
+  const [detailAccount, setDetailAccount] = useState<AccountRow | null>(null);
+  const [showSecrets, setShowSecrets] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const copyText = (field: string, value: string | null | undefined) => {
+    if (!value) return;
+    navigator.clipboard.writeText(value);
+    setCopiedField(field);
+    setTimeout(() => setCopiedField(null), 1500);
+  };
 
   const loadAccounts = async () => {
     if (!baseUrl || !sidecarOnline) return;
@@ -304,8 +337,15 @@ export function AccountsPage({
           </thead>
           <tbody className="divide-y divide-slate-800/70">
             {items.map((acc) => (
-              <tr key={acc.uid} className="hover:bg-slate-800/40">
-                <td className="p-2.5">
+              <tr
+                key={acc.uid}
+                onClick={() => {
+                  setShowSecrets(false);
+                  setDetailAccount(acc);
+                }}
+                className="cursor-pointer hover:bg-slate-800/40"
+              >
+                <td className="p-2.5" onClick={(e) => e.stopPropagation()}>
                   <input
                     type="checkbox"
                     checked={selected.has(acc.uid)}
@@ -324,7 +364,7 @@ export function AccountsPage({
                 </td>
                 <td className="p-2.5 text-slate-300">{acc.group_id}</td>
                 <td className="p-2.5 text-slate-300">{acc.transaction_type}</td>
-                <td className="p-2.5">
+                <td className="p-2.5" onClick={(e) => e.stopPropagation()}>
                   {baseUrl && (
                     <TotpBadge
                       baseUrl={baseUrl}
@@ -336,7 +376,7 @@ export function AccountsPage({
                 <td className="p-2.5 max-w-[180px] truncate text-slate-400">
                   {acc.note || "—"}
                 </td>
-                <td className="p-2.5 text-right">
+                <td className="p-2.5 text-right" onClick={(e) => e.stopPropagation()}>
                   <div className="inline-flex items-center gap-1">
                     <button
                       onClick={() => handleQuickAction(acc.uid, "login")}
@@ -533,6 +573,167 @@ export function AccountsPage({
             </button>
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(detailAccount)}
+        title={`Account Details — ${detailAccount?.uid || ""}`}
+        onClose={() => setDetailAccount(null)}
+      >
+        {detailAccount && (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                    STATUS_COLORS[detailAccount.status] || STATUS_COLORS.idle
+                  }`}
+                >
+                  {detailAccount.status}
+                </span>
+                <span className="text-slate-400">
+                  Group <strong className="text-slate-200">{detailAccount.group_id}</strong>
+                  {detailAccount.rotation_day != null && (
+                    <>
+                      {" "}
+                      · Rotation:{" "}
+                      <strong className="text-blue-300">
+                        {WEEKDAY_NAMES[detailAccount.rotation_day % 7] ?? detailAccount.rotation_day}
+                      </strong>
+                    </>
+                  )}
+                </span>
+              </div>
+              <button
+                onClick={() => setShowSecrets((s) => !s)}
+                className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+              >
+                {showSecrets ? <EyeOff size={12} /> : <Eye size={12} />}
+                {showSecrets ? "Hide Passwords" : "Show Passwords"}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {[
+                { key: "uid", label: "UID", value: detailAccount.uid, mono: true },
+                { key: "username", label: "Username", value: detailAccount.username || "—", copyVal: detailAccount.username },
+                {
+                  key: "password",
+                  label: "Password",
+                  value: detailAccount.password
+                    ? showSecrets
+                      ? detailAccount.password
+                      : "••••••••"
+                    : "—",
+                  copyVal: detailAccount.password,
+                  mono: true,
+                },
+                {
+                  key: "two_fa",
+                  label: "2FA Secret",
+                  value: detailAccount.two_fa || "—",
+                  copyVal: detailAccount.two_fa,
+                  mono: true,
+                },
+                { key: "email", label: "Email", value: detailAccount.email || "—", copyVal: detailAccount.email },
+                {
+                  key: "email_password",
+                  label: "Email Password",
+                  value: detailAccount.email_password
+                    ? showSecrets
+                      ? detailAccount.email_password
+                      : "••••••••"
+                    : "—",
+                  copyVal: detailAccount.email_password,
+                  mono: true,
+                },
+                { key: "category", label: "Category", value: detailAccount.category || "—" },
+                { key: "transaction_type", label: "Transaction Type", value: detailAccount.transaction_type || "—" },
+                { key: "container_id", label: "Container ID", value: detailAccount.container_id || "—", copyVal: detailAccount.container_id, mono: true },
+                { key: "device_profile_id", label: "Device Profile ID", value: detailAccount.device_profile_id || "—", copyVal: detailAccount.device_profile_id, mono: true },
+                { key: "proxy_id", label: "Proxy ID", value: detailAccount.proxy_id != null ? String(detailAccount.proxy_id) : "—" },
+                { key: "updated_at", label: "Updated At", value: detailAccount.updated_at || detailAccount.created_at || "—" },
+              ].map((f) => (
+                <div
+                  key={f.key}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                      {f.label}
+                    </div>
+                    <div
+                      className={`mt-0.5 truncate text-slate-200 ${
+                        f.mono ? "font-mono" : ""
+                      }`}
+                      title={String(f.value)}
+                    >
+                      {f.value}
+                    </div>
+                  </div>
+                  {(f.copyVal ?? (f.value !== "—" ? f.value : null)) && (
+                    <button
+                      onClick={() => copyText(f.key, f.copyVal ?? f.value)}
+                      title={`Copy ${f.label}`}
+                      className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                    >
+                      {copiedField === f.key ? (
+                        <Check size={12} className="text-emerald-400" />
+                      ) : (
+                        <Copy size={12} />
+                      )}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {baseUrl && detailAccount.two_fa && (
+              <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                <span className="text-slate-400">Live 2FA Code (TOTP):</span>
+                <TotpBadge baseUrl={baseUrl} uid={detailAccount.uid} hasTwoFa={true} />
+              </div>
+            )}
+
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
+              <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                Note
+              </div>
+              <div className="mt-1 whitespace-pre-wrap text-slate-200">
+                {detailAccount.note || "—"}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap justify-between gap-2 pt-1">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => handleQuickAction(detailAccount.uid, "login")}
+                  className="flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1.5 text-emerald-300 hover:bg-emerald-900/40"
+                >
+                  <Play size={12} /> Login
+                </button>
+                <button
+                  onClick={() => handleQuickAction(detailAccount.uid, "check_login")}
+                  className="flex items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-950/30 px-2.5 py-1.5 text-sky-300 hover:bg-sky-900/40"
+                >
+                  <ShieldCheck size={12} /> Check Login
+                </button>
+                <button
+                  onClick={() => handleQuickAction(detailAccount.uid, "open_facebook_scrcpy")}
+                  className="flex items-center gap-1 rounded-lg border border-blue-500/30 bg-blue-950/30 px-2.5 py-1.5 text-blue-300 hover:bg-blue-900/40"
+                >
+                  <Monitor size={12} /> Open Scrcpy
+                </button>
+              </div>
+              <button
+                onClick={() => setDetailAccount(null)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

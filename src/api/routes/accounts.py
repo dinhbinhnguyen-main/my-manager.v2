@@ -22,6 +22,7 @@ class AccountCreateRequest(BaseModel):
     email_password: Optional[str] = None
     status: AccountStatus = AccountStatus.IDLE
     group_id: int = 0
+    rotation_day: Optional[int] = None
     note: Optional[str] = None
     category: str = "real_estate"
     transaction_type: str = "rental"
@@ -35,6 +36,7 @@ class AccountUpdateRequest(BaseModel):
     email_password: Optional[str] = None
     status: Optional[AccountStatus] = None
     group_id: Optional[int] = None
+    rotation_day: Optional[int] = None
     note: Optional[str] = None
     category: Optional[str] = None
     transaction_type: Optional[str] = None

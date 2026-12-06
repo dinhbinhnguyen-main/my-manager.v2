@@ -1,21 +1,25 @@
 """Database repositories for Accounts, Proxies, Device Profiles, and Redroid Instances."""
 
 import json
+import logging
 import threading
-from typing import List, Optional, Union, Dict, Any
-from src.db.database import get_db_cursor
+from typing import List, Optional, Union, Dict, Any, Set
+from src.db.database import get_db_connection, get_db_cursor
 from src.core.models import Account, Proxy, RedroidInstance, AutomationTask, AccountStatus, AutomationJob, JobStatus
 from src.core.fingerprint import DeviceProfile
+
+logger = logging.getLogger(__name__)
 
 
 class AccountRepository:
     @staticmethod
     def add(account: Account) -> Account:
+        norm_rot_day = int(account.rotation_day) % 7 if account.rotation_day is not None else None
         with get_db_cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO accounts (uid, username, password, two_fa, email, email_password, status, group_id, note, category, transaction_type, proxy_id, container_id, device_profile_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO accounts (uid, username, password, two_fa, email, email_password, status, group_id, rotation_day, note, category, transaction_type, proxy_id, container_id, device_profile_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(uid) DO UPDATE SET
                     username=excluded.username,
                     password=excluded.password,
@@ -24,6 +28,7 @@ class AccountRepository:
                     email_password=excluded.email_password,
                     status=excluded.status,
                     group_id=excluded.group_id,
+                    rotation_day=COALESCE(excluded.rotation_day, accounts.rotation_day),
                     note=excluded.note,
                     category=excluded.category,
                     transaction_type=excluded.transaction_type,
@@ -38,6 +43,7 @@ class AccountRepository:
                     account.email_password,
                     account.status.value,
                     account.group_id,
+                    norm_rot_day,
                     account.note,
                     account.category,
                     account.transaction_type,
@@ -46,8 +52,33 @@ class AccountRepository:
                     account.device_profile_id,
                 ),
             )
-            account.id = cursor.lastrowid
+            cursor.execute("SELECT id, rotation_day FROM accounts WHERE uid = ?", (account.uid,))
+            row = cursor.fetchone()
+            if row:
+                account.id = int(row["id"])
+                if row["rotation_day"] is None:
+                    computed_day = account.id % 7
+                    cursor.execute(
+                        "UPDATE accounts SET rotation_day = ? WHERE id = ?",
+                        (computed_day, account.id),
+                    )
+                    account.rotation_day = computed_day
+                else:
+                    account.rotation_day = int(row["rotation_day"])
+            else:
+                account.id = cursor.lastrowid
             return account
+
+    @staticmethod
+    def set_rotation_day(uid: str, rotation_day: int) -> bool:
+        """Sets explicit fixed rotation weekday (0=Monday .. 6=Sunday) for an account."""
+        norm_day = int(rotation_day) % 7
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "UPDATE accounts SET rotation_day = ?, updated_at = CURRENT_TIMESTAMP WHERE uid = ?",
+                (norm_day, uid),
+            )
+            return cursor.rowcount > 0
 
     @staticmethod
     def get_by_uid(uid: str) -> Optional[Account]:
@@ -292,13 +323,21 @@ class DeviceProfileRepository:
         with get_db_cursor() as cursor:
             cursor.execute(
                 """
-                INSERT INTO device_profiles (id, brand, manufacturer, model, product, device, board, hardware, fingerprint, android_id, imei, mac_address, serial, width, height, dpi, locale, timezone)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO device_profiles (
+                    id, brand, manufacturer, model, product, device, board, hardware,
+                    fingerprint, android_id, imei, mac_address, serial, width, height,
+                    dpi, locale, timezone, sim_operator_name, sim_operator_numeric, sim_country_iso
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     brand=excluded.brand,
                     model=excluded.model,
                     android_id=excluded.android_id,
-                    imei=excluded.imei;
+                    imei=excluded.imei,
+                    mac_address=excluded.mac_address,
+                    sim_operator_name=excluded.sim_operator_name,
+                    sim_operator_numeric=excluded.sim_operator_numeric,
+                    sim_country_iso=excluded.sim_country_iso;
             """,
                 (
                     profile.id,
@@ -319,6 +358,9 @@ class DeviceProfileRepository:
                     profile.dpi,
                     profile.locale,
                     profile.timezone,
+                    profile.sim_operator_name,
+                    profile.sim_operator_numeric,
+                    profile.sim_country_iso,
                 ),
             )
 
@@ -328,7 +370,40 @@ class DeviceProfileRepository:
             cursor.execute("SELECT * FROM device_profiles WHERE id = ?", (profile_id,))
             row = cursor.fetchone()
             if row:
-                return DeviceProfile(**dict(row))
+                cleaned = {k: v for k, v in dict(row).items() if v is not None}
+                return DeviceProfile(**cleaned)
+            return None
+
+    @staticmethod
+    def get_by_account_uid(account_uid: str) -> Optional[DeviceProfile]:
+        """Looks up the persisted DeviceProfile linked to an account UID (via accounts or redroid_instances)."""
+        if not account_uid:
+            return None
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT dp.* FROM device_profiles dp
+                JOIN accounts a ON a.device_profile_id = dp.id
+                WHERE a.uid = ?
+                LIMIT 1
+                """,
+                (account_uid,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                cursor.execute(
+                    """
+                    SELECT dp.* FROM device_profiles dp
+                    JOIN redroid_instances r ON r.device_profile_id = dp.id
+                    WHERE r.account_uid = ?
+                    LIMIT 1
+                    """,
+                    (account_uid,),
+                )
+                row = cursor.fetchone()
+            if row:
+                cleaned = {k: v for k, v in dict(row).items() if v is not None}
+                return DeviceProfile(**cleaned)
             return None
 
 
@@ -364,51 +439,58 @@ class ProxyRepository:
 
     @staticmethod
     def acquire_available_proxy(account_uid: str) -> Optional[Proxy]:
-        """Atomically locks an available Proxy URL for an account UID."""
+        """Atomically locks an available Proxy URL for an account UID across threads and processes."""
         with ProxyRepository._lock:
-            with get_db_cursor() as cursor:
-                # 1. First check if this account already has an assigned proxy
+            conn = get_db_connection()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                cursor = conn.cursor()
+
+                # 1. Reuse existing non-unavailable proxy already bound to this account UID
                 cursor.execute(
                     """
-                    SELECT * FROM proxies 
-                    WHERE assigned_account_uid = ? 
-                      AND status != 'unavailable' 
-                    LIMIT 1
+                    UPDATE proxies
+                    SET status = 'working'
+                    WHERE id = (
+                        SELECT id FROM proxies
+                        WHERE assigned_account_uid = ?
+                          AND status != 'unavailable'
+                        ORDER BY id ASC
+                        LIMIT 1
+                    )
+                    RETURNING *;
                     """,
                     (account_uid,),
                 )
                 row = cursor.fetchone()
                 if row:
-                    proxy = Proxy(**dict(row))
-                    if proxy.status != "working":
-                        cursor.execute(
-                            "UPDATE proxies SET status = 'working' WHERE id = ?",
-                            (proxy.id,),
-                        )
-                        proxy.status = "working"
-                    return proxy
+                    conn.commit()
+                    return Proxy(**dict(row))
 
-                # 2. Otherwise find a proxy that is strictly available AND unassigned
+                # 2. Otherwise atomically claim an unassigned 'available' proxy
                 cursor.execute(
                     """
-                    SELECT * FROM proxies 
-                    WHERE status = 'available' 
-                      AND (assigned_account_uid IS NULL OR assigned_account_uid = '')
-                    ORDER BY id ASC LIMIT 1
-                    """
+                    UPDATE proxies
+                    SET status = 'working', assigned_account_uid = ?
+                    WHERE id = (
+                        SELECT id FROM proxies
+                        WHERE status = 'available'
+                          AND (assigned_account_uid IS NULL OR assigned_account_uid = '')
+                        ORDER BY id ASC
+                        LIMIT 1
+                    )
+                    RETURNING *;
+                    """,
+                    (account_uid,),
                 )
                 row = cursor.fetchone()
-                if not row:
-                    return None
-
-                proxy = Proxy(**dict(row))
-                cursor.execute(
-                    "UPDATE proxies SET status = 'working', assigned_account_uid = ? WHERE id = ?",
-                    (account_uid, proxy.id),
-                )
-                proxy.status = "working"
-                proxy.assigned_account_uid = account_uid
-                return proxy
+                conn.commit()
+                return Proxy(**dict(row)) if row else None
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     @staticmethod
     def release_proxy_by_id(proxy_id: int):
@@ -793,5 +875,278 @@ class AutomationJobRepository:
         # Clean up stale/leaked proxies when jobs are reset
         ProxyRepository.release_stale_proxies()
         return count
+
+
+def recover_orphan_resources(
+    active_uids: Optional[Set[str]] = None,
+    check_live_containers: bool = False,
+) -> Dict[str, int]:
+    """
+    Marks orphan 'running' automation_jobs as 'failed' and releases orphan 'working' proxies
+    back to 'available', preserving any UIDs currently executing in-process or in live containers.
+    """
+    # Fast path: skip Docker/task inspection if there are no running jobs or working proxies in SQLite
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT 1 FROM automation_jobs WHERE status = 'running'
+            UNION ALL
+            SELECT 1 FROM proxies WHERE status = 'working'
+            LIMIT 1
+            """
+        )
+        if cursor.fetchone() is None:
+            return {"jobs_recovered": 0, "proxies_released": 0}
+
+    protected_uids: Set[str] = {str(u).strip() for u in (active_uids or set()) if str(u).strip()}
+
+    try:
+        from src.automation.task_manager import task_manager
+
+        for run in task_manager.list_runs():
+            if run.get("status") in ("pending", "running", "cancelling"):
+                for u in (run.get("progress") or {}).get("active_uids") or []:
+                    if str(u).strip():
+                        protected_uids.add(str(u).strip())
+    except Exception:
+        pass
+
+    if check_live_containers:
+        try:
+            from src.core.constants import DEFAULT_CONTAINER_PREFIX
+            from src.redroid.manager import RedroidManager
+
+            for c_name in RedroidManager().get_running_container_names():
+                if c_name.startswith(DEFAULT_CONTAINER_PREFIX):
+                    protected_uids.add(c_name[len(DEFAULT_CONTAINER_PREFIX):])
+        except Exception:
+            pass
+
+    jobs_recovered = 0
+    proxies_released = 0
+    with ProxyRepository._lock:
+        conn = get_db_connection()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+
+            if protected_uids:
+                placeholders = ",".join("?" for _ in protected_uids)
+                params = tuple(protected_uids)
+                cursor.execute(
+                    f"""
+                    UPDATE automation_jobs
+                    SET status = 'failed',
+                        result_message = 'Interrupted by process restart',
+                        finished_at = CURRENT_TIMESTAMP
+                    WHERE status = 'running'
+                      AND (account_uid IS NULL OR account_uid NOT IN ({placeholders}))
+                    """,
+                    params,
+                )
+                jobs_recovered = cursor.rowcount
+
+                cursor.execute(
+                    f"""
+                    UPDATE proxies
+                    SET status = 'available', assigned_account_uid = NULL
+                    WHERE status = 'working'
+                      AND (
+                        assigned_account_uid IS NULL
+                        OR assigned_account_uid = ''
+                        OR (
+                            assigned_account_uid NOT IN ({placeholders})
+                            AND assigned_account_uid NOT IN (
+                                SELECT account_uid FROM automation_jobs WHERE status = 'running'
+                            )
+                        )
+                      )
+                    """,
+                    params,
+                )
+                proxies_released = cursor.rowcount
+            else:
+                cursor.execute(
+                    """
+                    UPDATE automation_jobs
+                    SET status = 'failed',
+                        result_message = 'Interrupted by process restart',
+                        finished_at = CURRENT_TIMESTAMP
+                    WHERE status = 'running'
+                    """
+                )
+                jobs_recovered = cursor.rowcount
+
+                cursor.execute(
+                    """
+                    UPDATE proxies
+                    SET status = 'available', assigned_account_uid = NULL
+                    WHERE status = 'working'
+                    """
+                )
+                proxies_released = cursor.rowcount
+
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    if jobs_recovered or proxies_released:
+        logger.info(
+            f"Orphan recovery completed: jobs_recovered={jobs_recovered}, proxies_released={proxies_released}"
+        )
+    return {"jobs_recovered": jobs_recovered, "proxies_released": proxies_released}
+
+
+class PostHistoryRepository:
+    """Repository tracking real-estate property post history and CRM coverage metrics."""
+
+    @staticmethod
+    def record_post(
+        account_uid: str,
+        property_id: str,
+        action_name: str,
+        product_code: Optional[str] = None,
+        target_group: Optional[str] = None,
+        post_type: Optional[str] = None,
+        title: Optional[str] = None,
+        status: str = "published",
+    ) -> int:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO post_history (
+                    account_uid, property_id, product_code, action_name, target_group, post_type, title, status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(account_uid or ""),
+                    str(property_id or "custom"),
+                    str(product_code) if product_code else None,
+                    str(action_name),
+                    str(target_group) if target_group else None,
+                    str(post_type) if post_type else None,
+                    str(title)[:200] if title else None,
+                    str(status or "published"),
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
+    @staticmethod
+    def get_recent_property_ids_for_account(account_uid: str, days: int = 14) -> Set[str]:
+        if not account_uid or days <= 0:
+            return set()
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT DISTINCT property_id FROM post_history
+                WHERE account_uid = ?
+                  AND status = 'published'
+                  AND created_at >= datetime('now', ?)
+                """,
+                (str(account_uid), f"-{int(days)} days"),
+            )
+            return {str(r["property_id"]) for r in cursor.fetchall() if r["property_id"]}
+
+    @staticmethod
+    def get_recent_property_ids_for_group(target_group: str, days: int = 7) -> Set[str]:
+        if not target_group or days <= 0:
+            return set()
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT DISTINCT property_id FROM post_history
+                WHERE LOWER(target_group) = LOWER(?)
+                  AND status = 'published'
+                  AND created_at >= datetime('now', ?)
+                """,
+                (str(target_group).strip(), f"-{int(days)} days"),
+            )
+            return {str(r["property_id"]) for r in cursor.fetchall() if r["property_id"]}
+
+    @staticmethod
+    def get_recent_groups_for_property(property_id: str, days: int = 7) -> Set[str]:
+        if not property_id or days <= 0:
+            return set()
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT DISTINCT target_group FROM post_history
+                WHERE property_id = ?
+                  AND target_group IS NOT NULL
+                  AND target_group != ''
+                  AND status = 'published'
+                  AND created_at >= datetime('now', ?)
+                """,
+                (str(property_id), f"-{int(days)} days"),
+            )
+            return {str(r["target_group"]) for r in cursor.fetchall() if r["target_group"]}
+
+    @staticmethod
+    def get_property_post_counts(days: int = 7) -> Dict[str, int]:
+        if days <= 0:
+            return {}
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT property_id, COUNT(*) as cnt
+                FROM post_history
+                WHERE status = 'published'
+                  AND created_at >= datetime('now', ?)
+                GROUP BY property_id
+                """,
+                (f"-{int(days)} days",),
+            )
+            return {str(r["property_id"]): int(r["cnt"]) for r in cursor.fetchall() if r["property_id"]}
+
+    @staticmethod
+    def get_coverage_summary(recent_limit: int = 8) -> Dict[str, Any]:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) as cnt FROM post_history WHERE status = 'published' AND date(created_at) = date('now')"
+            )
+            posts_today = int(cursor.fetchone()["cnt"])
+
+            cursor.execute(
+                "SELECT COUNT(*) as cnt, COUNT(DISTINCT property_id) as uniq_props FROM post_history WHERE status = 'published' AND created_at >= datetime('now', '-7 days')"
+            )
+            row_7d = cursor.fetchone()
+            posts_7d = int(row_7d["cnt"])
+            unique_properties_7d = int(row_7d["uniq_props"])
+
+            cursor.execute(
+                """
+                SELECT property_id, COALESCE(MAX(product_code), property_id) as product_code,
+                       COUNT(*) as count, MAX(created_at) as last_posted_at
+                FROM post_history
+                WHERE status = 'published' AND created_at >= datetime('now', '-7 days')
+                GROUP BY property_id
+                ORDER BY count DESC, last_posted_at DESC
+                LIMIT 5
+                """
+            )
+            top_properties = [dict(r) for r in cursor.fetchall()]
+
+            cursor.execute(
+                """
+                SELECT id, account_uid, property_id, product_code, action_name, target_group, post_type, title, status, created_at
+                FROM post_history
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (max(1, int(recent_limit)),),
+            )
+            recent_posts = [dict(r) for r in cursor.fetchall()]
+
+        return {
+            "posts_today": posts_today,
+            "posts_7d": posts_7d,
+            "unique_properties_7d": unique_properties_7d,
+            "top_properties": top_properties,
+            "recent_posts": recent_posts,
+        }
 
 

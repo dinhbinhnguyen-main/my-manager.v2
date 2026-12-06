@@ -32,6 +32,7 @@ class Account(BaseModel):
     email_password: Optional[str] = None
     status: AccountStatus = AccountStatus.IDLE
     group_id: int = 1
+    rotation_day: Optional[int] = None
     note: Optional[str] = None
     category: str = Field(default="real_estate", description="Account niche/product category: real_estate, tire, fashion")
     transaction_type: str = Field(default="rental", description="Property transaction type: rental, sale")

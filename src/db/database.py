@@ -1,7 +1,9 @@
 """SQLite Database initialization and connection pool management."""
 
-import sqlite3
+import getpass
 import logging
+import platform
+import sqlite3
 from contextlib import contextmanager
 from src.core.constants import DB_PATH, DATA_DIR, DEFAULT_WATERMARK_LOGO
 
@@ -57,6 +59,7 @@ def init_db(force: bool = False):
             email_password TEXT,
             status TEXT DEFAULT 'idle',
             group_id INTEGER DEFAULT 1,
+            rotation_day INTEGER,
             note TEXT,
             category TEXT DEFAULT 'real_estate',
             transaction_type TEXT DEFAULT 'rental',
@@ -77,6 +80,9 @@ def init_db(force: bool = False):
             cursor.execute("ALTER TABLE accounts ADD COLUMN category TEXT DEFAULT 'real_estate';")
         if "transaction_type" not in acc_cols:
             cursor.execute("ALTER TABLE accounts ADD COLUMN transaction_type TEXT DEFAULT 'rental';")
+        if "rotation_day" not in acc_cols:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN rotation_day INTEGER;")
+        cursor.execute("UPDATE accounts SET rotation_day = (id % 7) WHERE rotation_day IS NULL;")
 
 
         cursor.execute("""
@@ -121,9 +127,21 @@ def init_db(force: bool = False):
             height INTEGER DEFAULT 1280,
             dpi INTEGER DEFAULT 320,
             locale TEXT DEFAULT 'vi-VN',
-            timezone TEXT DEFAULT 'Asia/Ho_Chi_Minh'
+            timezone TEXT DEFAULT 'Asia/Ho_Chi_Minh',
+            sim_operator_name TEXT DEFAULT 'Viettel',
+            sim_operator_numeric TEXT DEFAULT '45204',
+            sim_country_iso TEXT DEFAULT 'vn'
         );
         """)
+
+        cursor.execute("PRAGMA table_info(device_profiles);")
+        dp_cols = {col["name"] for col in cursor.fetchall()}
+        if "sim_operator_name" not in dp_cols:
+            cursor.execute("ALTER TABLE device_profiles ADD COLUMN sim_operator_name TEXT DEFAULT 'Viettel';")
+        if "sim_operator_numeric" not in dp_cols:
+            cursor.execute("ALTER TABLE device_profiles ADD COLUMN sim_operator_numeric TEXT DEFAULT '45204';")
+        if "sim_country_iso" not in dp_cols:
+            cursor.execute("ALTER TABLE device_profiles ADD COLUMN sim_country_iso TEXT DEFAULT 'vn';")
 
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS redroid_instances (
@@ -180,16 +198,54 @@ def init_db(force: bool = False):
         );
         """)
 
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS post_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_uid TEXT NOT NULL,
+            property_id TEXT NOT NULL,
+            product_code TEXT,
+            action_name TEXT NOT NULL,
+            target_group TEXT,
+            post_type TEXT,
+            title TEXT,
+            status TEXT DEFAULT 'published',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_post_history_prop_created ON post_history(property_id, created_at);"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_post_history_acc_created ON post_history(account_uid, created_at);"
+        )
+
+        default_containers_path = (
+            f"/home/{getpass.getuser()}.guest/redroid_containers"
+            if platform.system() == "Darwin"
+            else str(DATA_DIR / "containers")
+        )
         default_settings = [
             ("gemini_api_key", ""),
+            ("gemini_model", "gemini-3.8-flash"),
+            ("gemini_vision_model", "gemini-4-hydrogen"),
+            ("gemini_fallback_model", "gemini-3.5-flash-lite"),
             ("crm_server_url", "http://192.168.1.12:3000"),
             ("data_source", "crm"),
             ("watermark_logo_path", str(DEFAULT_WATERMARK_LOGO)),
             ("watermark_opacity", "0.75"),
             ("watermark_scale", "0.22"),
             ("contact_name", "Đ. Bình"),
-            ("contact_phone", "0375 155 525"),
-            ("container", str(DATA_DIR / "containers")),
+            ("contact_phone", "0375155525"),
+            ("contact_telegram", "@dinhbinhnguyen"),
+            ("rotation_anchor_mode", "explicit_column"),
+            ("strict_verify_container_ip_before_launch", "true"),
+            ("block_quic_udp_443", "true"),
+            ("per_session_image_perturbation", "true"),
+            ("inject_device_camera_exif", "true"),
+            ("dedup_same_property_in_group_days", "7"),
+            ("dedup_same_property_per_account_days", "14"),
+            ("prioritize_least_posted_properties", "true"),
+            ("container", default_containers_path),
         ]
         for name, default_val in default_settings:
             cursor.execute(
