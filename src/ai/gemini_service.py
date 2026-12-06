@@ -20,11 +20,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_PRIMARY_MODEL = "gemini-3.8-flash"
 DEFAULT_VISION_MODEL = "gemini-4-hydrogen"
 DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_REQUEST_TIMEOUT_SEC = 25.0
+DEFAULT_BACKUP_CHAIN = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+DEFAULT_REQUEST_TIMEOUT_SEC = 12.0
 DEFAULT_LISTING_TEMPERATURE = 0.85
 
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 _MODEL_CACHE_TTL_SEC = 300.0
+_UNHEALTHY_COOLDOWN_SEC = 120.0
 _FALLBACK_HTTP_STATUSES = {404, 429, 500, 502, 503, 504}
 _EXCLUDED_MODEL_SUBSTRINGS = ("tts", "lyria", "robotics", "transcribe", "computer-use")
 
@@ -82,6 +84,8 @@ def categorize_model(model_id: str) -> str:
 class GeminiService:
     _models_cache_lock = threading.Lock()
     _models_cache: Dict[str, Any] = {"ts": 0.0, "api_key_tail": "", "items": []}
+    _health_lock = threading.Lock()
+    _unhealthy_until: Dict[str, float] = {}
 
     def __init__(self):
         pass
@@ -253,16 +257,43 @@ class GeminiService:
         except Exception as e:
             return None, 0, str(e)
 
+    def _build_candidate_chain(
+        self, primary_model: str, fallback_model: str, bypass_circuit_breaker: bool = False
+    ) -> List[str]:
+        """Builds an ordered, deduplicated list of models: primary -> configured fallback(s) -> backup chain."""
+        primary = normalize_model_name(primary_model, DEFAULT_PRIMARY_MODEL)
+        raw_fallbacks = [
+            normalize_model_name(m, "")
+            for m in str(fallback_model or "").split(",")
+            if m.strip()
+        ]
+        ordered: List[str] = [primary] + raw_fallbacks + list(DEFAULT_BACKUP_CHAIN)
+        deduped: List[str] = []
+        for m in ordered:
+            if m and m not in deduped:
+                deduped.append(m)
+
+        if bypass_circuit_breaker or len(deduped) <= 1:
+            return deduped
+
+        now = time.monotonic()
+        with self._health_lock:
+            healthy = [m for m in deduped if now >= self._unhealthy_until.get(m, 0.0)]
+        # Always keep at least the backup chain if all models entered cooldown
+        return healthy if healthy else deduped[1:]
+
     def _generate_with_fallback(
         self,
         primary_model: str,
         fallback_model: str,
         payload: Dict[str, Any],
         timeout: float = DEFAULT_REQUEST_TIMEOUT_SEC,
+        bypass_circuit_breaker: bool = False,
     ) -> Tuple[Optional[Dict[str, Any]], str, bool, Optional[str]]:
         """
-        Calls `primary_model` and automatically retries with `fallback_model` on network/timeout
+        Calls `primary_model` and automatically walks the backup model chain on network/timeout
         errors or retryable HTTP codes (404, 429, 500, 502, 503, 504).
+        Caches unhealthy models for 120s so batch runs do not repeatedly stall on timeouts.
         Returns: `(response_json, model_used, fallback_triggered, error_message)`
         """
         api_key = self.get_api_key()
@@ -270,27 +301,35 @@ class GeminiService:
             return None, primary_model, False, "GEMINI_API_KEY is not set."
 
         primary = normalize_model_name(primary_model, DEFAULT_PRIMARY_MODEL)
-        fallback = normalize_model_name(fallback_model, DEFAULT_FALLBACK_MODEL)
-
-        data, status_code, err = self._invoke_model(primary, api_key, payload, timeout=timeout)
-        if data is not None:
-            return data, primary, False, None
-
-        should_fallback = bool(fallback and fallback != primary) and (
-            status_code == 0 or status_code in _FALLBACK_HTTP_STATUSES
+        candidates = self._build_candidate_chain(
+            primary, fallback_model, bypass_circuit_breaker=bypass_circuit_breaker
         )
-        if not should_fallback:
-            logger.error(f"Gemini API call to '{primary}' failed: {err}")
-            return None, primary, False, err
+        errors: List[str] = []
 
-        logger.warning(f"Primary model '{primary}' failed ({err}); falling back to '{fallback}'...")
-        fb_data, fb_status, fb_err = self._invoke_model(fallback, api_key, payload, timeout=timeout)
-        if fb_data is not None:
-            return fb_data, fallback, True, None
+        for idx, model_id in enumerate(candidates):
+            fallback_triggered = model_id != primary
+            data, status_code, err = self._invoke_model(model_id, api_key, payload, timeout=timeout)
+            if data is not None:
+                with self._health_lock:
+                    self._unhealthy_until.pop(model_id, None)
+                return data, model_id, fallback_triggered, None
 
-        combined_err = f"Primary '{primary}' failed ({err}); Fallback '{fallback}' failed ({fb_err})"
+            errors.append(f"{model_id}: {err}")
+            retryable = status_code == 0 or status_code in _FALLBACK_HTTP_STATUSES
+            if not retryable:
+                logger.error(f"Gemini API call to '{model_id}' failed: {err}")
+                return None, model_id, fallback_triggered, err
+
+            with self._health_lock:
+                self._unhealthy_until[model_id] = time.monotonic() + _UNHEALTHY_COOLDOWN_SEC
+            if idx + 1 < len(candidates):
+                logger.warning(
+                    f"Model '{model_id}' failed ({err}); falling back to '{candidates[idx + 1]}'..."
+                )
+
+        combined_err = " | ".join(errors) if errors else "All Gemini models failed."
         logger.error(combined_err)
-        return None, fallback, True, combined_err
+        return None, candidates[-1], len(candidates) > 1 or candidates[0] != primary, combined_err
 
     def _parse_listing_json_text(
         self, gen_text: str, fallback_title: str, fallback_desc: str

@@ -51,6 +51,8 @@ class _IsolatedDBMixin:
         database.init_db(force=True)
         with GeminiService._models_cache_lock:
             GeminiService._models_cache = {"ts": 0.0, "api_key_tail": "", "items": []}
+        with GeminiService._health_lock:
+            GeminiService._unhealthy_until.clear()
 
     def tearDown(self):
         database.DB_PATH = self._orig_db_path
@@ -168,6 +170,50 @@ class TestPhase1AIEngine(_IsolatedDBMixin, unittest.TestCase):
         self.assertIn("Nhà phố P2 Đà Lạt", res["sample_title"])
         self.assertEqual(len(called_urls), 2)
         self.assertIn("responseSchema", captured_payloads[0]["generationConfig"])
+
+    def test_multi_model_backup_chain_and_cooldown_circuit_breaker(self):
+        SettingRepository.set("gemini_api_key", "fake-key-123456")
+        SettingRepository.set("gemini_model", "gemini-3.8-flash")
+        SettingRepository.set("gemini_fallback_model", "gemini-3.5-flash-lite")
+
+        called_models = []
+
+        def _fake_post(url, json=None, timeout=12.0):
+            model_part = url.split("/models/")[1].split(":")[0]
+            called_models.append(model_part)
+            if model_part in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+                return MagicMock(status_code=503, text="Overloaded")
+            r = MagicMock(status_code=200)
+            r.json.return_value = {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": '{"title": "🏡 Nhà đẹp P2 Đà Lạt", "description": "📍 Trung tâm"}'}
+                            ]
+                        }
+                    }
+                ]
+            }
+            return r
+
+        svc = GeminiService()
+        with patch("src.ai.gemini_service.requests.post", side_effect=_fake_post):
+            res1 = svc.test_connection()
+            self.assertTrue(res1["ok"])
+            self.assertEqual(res1["model_used"], "gemini-3.1-flash-lite")
+            self.assertTrue(res1["fallback_triggered"])
+            self.assertEqual(
+                called_models,
+                ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+            )
+
+            # Second call within 120s skips overloaded 3.8-flash & 3.5-flash-lite directly!
+            called_models.clear()
+            res2 = svc.test_connection()
+            self.assertTrue(res2["ok"])
+            self.assertEqual(res2["model_used"], "gemini-3.1-flash-lite")
+            self.assertEqual(called_models, ["gemini-3.1-flash-lite"])
 
     def test_rewrite_supports_products_route_keyword_arguments(self):
         SettingRepository.set("gemini_api_key", "fake-key-123456")
