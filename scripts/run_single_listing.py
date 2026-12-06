@@ -123,8 +123,7 @@ def main(
     else:
         # Default: Automatically pick today's rotation group (or specified via --day)
         day_idx = parse_target_weekday(day)
-        vi_label, en_label = WEEKDAY_LABELS.get(day_idx, ("Unknown", "Unknown"))
-        day_name = f"{en_label} ({vi_label})"
+        day_name = WEEKDAY_LABELS.get(day_idx, "Unknown")
         console.print(f"[bold cyan]📅 Automatically selecting rotation accounts for {day_name} (group_id = {group_id})...[/bold cyan]")
         buckets = partition_accounts_by_weekday(group_id=group_id, status_filter="live")
         target_accs = buckets.get(day_idx, [])
