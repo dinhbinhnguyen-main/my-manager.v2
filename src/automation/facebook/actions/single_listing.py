@@ -109,7 +109,7 @@ def select_random_group_with_exclusion(
                     continue
 
                 group_title = text or desc.split("Button")[0].strip() or raw_label
-                if not group_title or len(group_title) < 4 or group_title in seen_titles:
+                if not group_title or len(group_title) < 4 or group_title in seen_titles or _is_system_button(group_title, ""):
                     continue
                 seen_titles.add(group_title)
 

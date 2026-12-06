@@ -80,19 +80,58 @@ def open_groups_tab_list(bot: BaseAutomator, timeout: int = 20) -> bool:
 # STEP 2: SELECT RANDOM GROUP MATCHING TRANSACTION TYPE
 # ==============================================================================
 
+CREATE_GROUP_KEYWORDS = (
+    "tạo nhóm", "tạo nhóm mới",
+    "create group", "create a group", "create new group",
+    "crear grupo", "crear un grupo",
+    "criar grupo", "criar um grupo",
+    "créer un groupe", "creer un groupe",
+    "gruppe erstellen",
+    "crea gruppo", "crea un gruppo",
+    "buat grup", "cipta kumpulan",
+    "สร้างกลุ่ม",
+    "グループを作成",
+    "그룹 만들기",
+    "创建小组", "创建群组", "建立社團", "建立群組",
+    "создать группу",
+    "grup oluştur",
+    "utwórz grupę",
+    "groep maken",
+    "إنشاء مجموعة",
+    "ग्रुप बनाएँ", "समूह बनाएँ",
+    "gumawa ng grupo",
+)
+
 SYSTEM_GROUP_BUTTON_KEYWORDS = [
     "pinned", "đã ghim", "edit", "chỉnh sửa", "groups you manage", "nhóm do bạn quản lý",
-    "create group", "tạo nhóm", "create", "tạo", "other", "khác", "sort your other groups",
-    "sắp xếp nhóm khác của bạn", "back", "quay lại", "search", "tìm kiếm", "your groups", "nhóm của bạn"
+    "create", "tạo", "other", "khác", "sort your other groups",
+    "sắp xếp nhóm khác của bạn", "back", "quay lại", "search", "tìm kiếm", "your groups", "nhóm của bạn",
+    *CREATE_GROUP_KEYWORDS,
 ]
+_SYSTEM_GROUP_BUTTON_KEYWORDS_SET = set(SYSTEM_GROUP_BUTTON_KEYWORDS)
+
+
+def _normalize_system_label(val: str) -> str:
+    """Normalize UI text/contentDescription by lowercasing and stripping accessibility role suffixes."""
+    cleaned = (val or "").strip().lower()
+    if not cleaned:
+        return ""
+    return re.sub(r"(?:[\s,·•-]+(?:button|nút)|button)$", "", cleaned).strip()
+
 
 def _is_system_button(text: str, desc: str) -> bool:
     """Checks if a UI element is a system navigation/header button rather than a group item."""
-    combined = f"{text} {desc}".strip().lower()
-    if not combined:
+    candidates = [_normalize_system_label(text), _normalize_system_label(desc)]
+    candidates = [c for c in candidates if c]
+    if not candidates:
         return True
-    for kw in SYSTEM_GROUP_BUTTON_KEYWORDS:
-        if combined == kw or combined.startswith(kw + " button") or combined == f"{kw}":
+
+    for v in candidates:
+        if v in _SYSTEM_GROUP_BUTTON_KEYWORDS_SET:
+            return True
+        if any(v == kw or v.startswith(kw + " ") or v.startswith(kw + ",") for kw in CREATE_GROUP_KEYWORDS):
+            return True
+        if any(v.startswith(kw + " button") for kw in SYSTEM_GROUP_BUTTON_KEYWORDS):
             return True
     return False
 
