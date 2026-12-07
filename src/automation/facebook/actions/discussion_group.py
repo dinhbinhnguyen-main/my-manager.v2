@@ -104,9 +104,15 @@ CREATE_GROUP_KEYWORDS = (
 
 SYSTEM_GROUP_BUTTON_KEYWORDS = [
     "pinned", "đã ghim", "edit", "chỉnh sửa", "groups you manage", "nhóm do bạn quản lý",
-    "create", "tạo", "other", "khác", "sort your other groups",
+    "groups you've joined", "nhóm bạn đã tham gia",
+    "create", "tạo", "other", "khác", "sort", "sắp xếp", "sort your other groups",
     "sắp xếp nhóm khác của bạn", "sắp xếp các nhóm khác của bạn",
     "back", "quay lại", "search", "tìm kiếm", "your groups", "nhóm của bạn",
+    "see all", "xem tất cả", "see all invites", "xem tất cả lời mời",
+    "invites", "invitations", "lời mời", "member invites", "lời mời làm thành viên",
+    "discover", "khám phá", "suggestions", "gợi ý", "groups for you", "nhóm dành cho bạn",
+    "join", "tham gia", "join group", "tham gia nhóm", "joined", "đã tham gia",
+    "decline", "từ chối", "remove", "gỡ",
     *CREATE_GROUP_KEYWORDS,
 ]
 _SYSTEM_GROUP_BUTTON_KEYWORDS_SET = set(SYSTEM_GROUP_BUTTON_KEYWORDS)
@@ -639,6 +645,7 @@ def click_gallery_button(bot: BaseAutomator, timeout: int = 15) -> bool:
         r"(?i)^Ảnh$",
         r"(?i)^Photo/video$",
         r"(?i)^Photo/Video$",
+        r"(?i)^Thư viện$",
         r"(?i)^Thư viện ảnh$",
         r"(?i)^Bộ sưu tập$",
         r"(?i).*gallery.*",

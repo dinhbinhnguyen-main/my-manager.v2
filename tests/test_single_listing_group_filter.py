@@ -27,6 +27,16 @@ def test_is_system_button_excludes_create_group_variants():
         ("建立社團", ""),
         ("Создать группу", ""),
         ("Grup oluştur", ""),
+        ("Xem tất cả lời mời", ""),
+        ("", "Xem tất cả lời mời, Nút"),
+        ("See all invites", "See all invites, Button"),
+        ("Xem tất cả", ""),
+        ("See all", ""),
+        ("Nhóm bạn đã tham gia", ""),
+        ("Tham gia", "Tham gia"),
+        ("Join", "Join, Button"),
+        ("Tham gia nhóm", ""),
+        ("Join group", ""),
     ]
     for text, desc in system_cases:
         assert _is_system_button(text, desc) is True, f"Expected system button for ({text!r}, {desc!r})"
