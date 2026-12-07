@@ -26,9 +26,9 @@ def _set_title(bot: BaseAutomator, title: str) -> None:
 
     title_elem = bot.d(resourceId="composer_v3_title")
     if not title_elem.exists:
-        title_elem = bot.d(descriptionMatches="(?i)^Title.*")
+        title_elem = bot.d(descriptionMatches="(?i)^(Title|Tiêu đề).*")
     if not title_elem.exists:
-        title_elem = bot.get_widget_by_text("android.view.ViewGroup", "title", timeout=5)
+        title_elem = bot.get_widget_by_text("android.view.ViewGroup", "title", timeout=3) or bot.get_widget_by_text("android.view.ViewGroup", "tiêu đề", timeout=3)
 
     if not title_elem or not title_elem.exists:
         raise Exception("❌ Could not find Title input field.")
@@ -37,7 +37,7 @@ def _set_title(bot: BaseAutomator, title: str) -> None:
     title_elem.click()
     bot.smart_sleep(0.5)
 
-    title_input = bot.d(className="android.widget.EditText", descriptionMatches="(?i)^Title.*")
+    title_input = bot.d(className="android.widget.EditText", descriptionMatches="(?i)^(Title|Tiêu đề).*")
     if not title_input.exists:
         title_input = bot.get_interactable_from_parent(title_elem, "android.widget.EditText", timeout=3)
     if not title_input.exists:
@@ -70,9 +70,9 @@ def _set_price(bot: BaseAutomator, price: Optional[Any] = None) -> None:
 
     price_elem = bot.d(resourceId="composer_v3_price")
     if not price_elem.exists:
-        price_elem = bot.d(descriptionMatches="(?i)^Price.*")
+        price_elem = bot.d(descriptionMatches="(?i)^(Price|Giá).*")
     if not price_elem.exists:
-        price_elem = bot.get_widget_by_text("android.view.ViewGroup", "price", timeout=5)
+        price_elem = bot.get_widget_by_text("android.view.ViewGroup", "price", timeout=3) or bot.get_widget_by_text("android.view.ViewGroup", "giá", timeout=3)
 
     if not price_elem or not price_elem.exists:
         raise Exception("❌ Could not find Price input field.")
@@ -81,7 +81,7 @@ def _set_price(bot: BaseAutomator, price: Optional[Any] = None) -> None:
     price_elem.click()
     bot.smart_sleep(0.5)
 
-    price_input = bot.d(className="android.widget.EditText", descriptionMatches="(?i)^Price.*")
+    price_input = bot.d(className="android.widget.EditText", descriptionMatches="(?i)^(Price|Giá).*")
     if not price_input.exists:
         price_input = bot.get_interactable_from_parent(price_elem, "android.widget.EditText", timeout=3)
     if not price_input.exists:
@@ -104,11 +104,11 @@ def _set_category(bot: BaseAutomator, category_name: str = "Miscellaneous", max_
     """Selects listing category if Category field is present on UI."""
     if not bot.d:
         return
-    category_btn = bot.get_button_by_text("category", timeout=2)
+    category_btn = bot.d(descriptionMatches="(?i)^(Category|Hạng mục).*")
     if not category_btn or not category_btn.exists:
-        category_btn = bot.d(descriptionMatches="(?i)^Category.*")
+        category_btn = bot.get_button_by_text("category", timeout=1) or bot.get_button_by_text("hạng mục", timeout=1)
     if not category_btn or not category_btn.exists:
-        category_btn = bot.get_widget_by_text("android.view.ViewGroup", "category", timeout=1)
+        category_btn = bot.get_widget_by_text("android.view.ViewGroup", "category", timeout=1) or bot.get_widget_by_text("android.view.ViewGroup", "hạng mục", timeout=1)
 
     if not category_btn or not category_btn.exists:
         return
@@ -310,9 +310,9 @@ def _set_location(bot: BaseAutomator, city_name: str = "Da Lat") -> None:
     if not bot.d:
         return
     target_city = city_name or "Da Lat"
-    loc_btn = bot.d(descriptionMatches="(?i).*Location.*")
+    loc_btn = bot.d(descriptionMatches="(?i).*(Location|Vị trí).*")
     if not loc_btn.exists:
-        loc_btn = bot.get_button_by_text("location", timeout=3)
+        loc_btn = bot.get_button_by_text("location", timeout=2) or bot.get_button_by_text("vị trí", timeout=2)
     if not loc_btn or not loc_btn.exists:
         return
 
@@ -428,21 +428,21 @@ def fill_listing_details(bot: BaseAutomator, payload: Dict[str, Any], max_scroll
         if field_name == "title":
             el = bot.d(resourceId="composer_v3_title")
             if not el.exists:
-                el = bot.d(descriptionMatches="(?i)^Title.*")
+                el = bot.d(descriptionMatches="(?i)^(Title|Tiêu đề).*")
             if not el.exists:
-                el = bot.d(text="Title")
+                el = bot.d(textMatches="(?i)^(Title|Tiêu đề)$")
         elif field_name == "price":
             el = bot.d(resourceId="composer_v3_price")
             if not el.exists:
-                el = bot.d(descriptionMatches="(?i)^Price.*")
+                el = bot.d(descriptionMatches="(?i)^(Price|Giá).*")
             if not el.exists:
-                el = bot.d(text="Price")
+                el = bot.d(textMatches="(?i)^(Price|Giá)$")
         elif field_name == "category":
-            el = bot.d(descriptionMatches="(?i)^Category.*")
+            el = bot.d(descriptionMatches="(?i)^(Category|Hạng mục).*")
             if not el.exists:
-                el = bot.get_button_by_text("category", timeout=0.2)
+                el = bot.get_button_by_text("category", timeout=0.2) or bot.get_button_by_text("hạng mục", timeout=0.2)
             if not el or not el.exists:
-                el = bot.d(text="Category")
+                el = bot.d(textMatches="(?i)^(Category|Hạng mục)$")
         elif field_name == "condition":
             el = bot.d(descriptionMatches="(?i)^(Condition|Tình trạng).*")
             if not el.exists:
@@ -450,11 +450,11 @@ def fill_listing_details(bot: BaseAutomator, payload: Dict[str, Any], max_scroll
             if not el or not el.exists:
                 el = bot.d(textMatches="(?i)^(Condition|Tình trạng)$")
         elif field_name == "location":
-            el = bot.d(descriptionMatches="(?i).*Location.*")
+            el = bot.d(descriptionMatches="(?i).*(Location|Vị trí).*")
             if not el.exists:
-                el = bot.get_button_by_text("location", timeout=0.2)
+                el = bot.get_button_by_text("location", timeout=0.2) or bot.get_button_by_text("vị trí", timeout=0.2)
             if not el or not el.exists:
-                el = bot.d(text="Location")
+                el = bot.d(textMatches="(?i)^(Location|Vị trí)$")
         elif field_name == "description":
             el = bot.d(resourceId="composer_v3_description")
             if not el.exists:

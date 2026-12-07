@@ -60,6 +60,14 @@ logger = logging.getLogger(__name__)
 # GROUP SELECTION WITH EXCLUSION SET
 # ==============================================================================
 
+def _normalize_group_key(title: str) -> str:
+    """Normalizes a group button label by stripping 'Nút ' prefix and dynamic activity timestamps."""
+    s = (title or "").strip()
+    s = re.sub(r"^Nút\s+", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?:Cập nhật.*|Hơn\s+\d+.*|\d+\s+bài viết mới.*|Updated.*|\d+\s+new posts.*)$", "", s, flags=re.IGNORECASE)
+    return s.strip().lower()
+
+
 def select_random_group_with_exclusion(
     bot: BaseAutomator,
     transaction_type: Optional[str] = "rental",
@@ -77,6 +85,7 @@ def select_random_group_with_exclusion(
         raise Exception("Device is not connected.")
 
     excluded = excluded_groups or set()
+    excluded_norm = {_normalize_group_key(g) for g in excluded if g}
 
     # 1. Perform random scrolling to discover more groups
     actual_scrolls = random.randint(1, max(1, max_scrolls))
@@ -113,8 +122,8 @@ def select_random_group_with_exclusion(
                     continue
                 seen_titles.add(group_title)
 
-                # Skip already posted groups
-                if group_title in excluded:
+                # Skip already posted groups (compare normalized names without dynamic timestamps)
+                if group_title in excluded or _normalize_group_key(group_title) in excluded_norm:
                     bot.log(f"   ⏩ Skipping already posted group: '{group_title}'")
                     continue
 
@@ -241,15 +250,6 @@ def dismiss_group_onboarding_screens(bot: BaseAutomator, max_attempts: int = 4) 
             if desc_btn.exists:
                 bot.log(f"👆 Found and clicking onboarding dismiss button (desc: '{p}')...")
                 desc_btn.click()
-                clicked = True
-                bot.smart_sleep(1.5)
-                break
-
-            clean_kw = p.replace("(?i)^", "").replace("$", "").lower()
-            w_btn = bot.get_button_by_text(clean_kw, timeout=0.5)
-            if w_btn and w_btn.exists:
-                bot.log(f"👆 Found and clicking onboarding widget '{clean_kw}'...")
-                w_btn.click()
                 clicked = True
                 bot.smart_sleep(1.5)
                 break

@@ -105,7 +105,8 @@ CREATE_GROUP_KEYWORDS = (
 SYSTEM_GROUP_BUTTON_KEYWORDS = [
     "pinned", "đã ghim", "edit", "chỉnh sửa", "groups you manage", "nhóm do bạn quản lý",
     "create", "tạo", "other", "khác", "sort your other groups",
-    "sắp xếp nhóm khác của bạn", "back", "quay lại", "search", "tìm kiếm", "your groups", "nhóm của bạn",
+    "sắp xếp nhóm khác của bạn", "sắp xếp các nhóm khác của bạn",
+    "back", "quay lại", "search", "tìm kiếm", "your groups", "nhóm của bạn",
     *CREATE_GROUP_KEYWORDS,
 ]
 _SYSTEM_GROUP_BUTTON_KEYWORDS_SET = set(SYSTEM_GROUP_BUTTON_KEYWORDS)
@@ -361,15 +362,6 @@ def dismiss_group_onboarding_screens(bot: BaseAutomator, max_attempts: int = 4) 
                 bot.smart_sleep(1.5)
                 break
 
-            clean_kw = p.replace("(?i)^", "").replace("$", "").lower()
-            w_btn = bot.get_button_by_text(clean_kw, timeout=0.5)
-            if w_btn and w_btn.exists:
-                bot.log(f"👆 Found and clicking onboarding widget '{clean_kw}'...")
-                w_btn.click()
-                clicked = True
-                bot.smart_sleep(1.5)
-                break
-
         if not clicked:
             bot.log("ℹ️ No overlay dismiss button found on current screen.")
             break
@@ -480,6 +472,7 @@ def click_create_post_input_field(bot: BaseAutomator, timeout: int = 15) -> Any:
         r"(?i).*What's on your mind.*"
     ]
 
+    retried_write_btn = False
     start_time = time.time()
     while time.time() - start_time < timeout:
         if not bot.d:
@@ -513,6 +506,18 @@ def click_create_post_input_field(bot: BaseAutomator, timeout: int = 15) -> Any:
                 field_desc.click()
                 bot.smart_sleep(1.5)
                 return field_desc
+
+        # If composer didn't open after 5s and 'Bạn viết gì đi...' is still on screen, retry clicking it once
+        if not retried_write_btn and (time.time() - start_time) >= 5.0:
+            write_btn = bot.d(textMatches=r"(?i)^Bạn viết gì đi\.\.\.$|^Write something\.\.\.$")
+            if not write_btn.exists:
+                write_btn = bot.d(descriptionMatches=r"(?i)^Tạo bài viết.*|^Create a post.*")
+            if write_btn.exists:
+                bot.log("🔄 Composer did not open; retrying click on 'Write something...' button...")
+                write_btn.click()
+                retried_write_btn = True
+                bot.smart_sleep(2.5)
+                continue
 
         # Check for Confirm Identity screen blocking composer
         if check_and_handle_identity_confirmation(bot):
@@ -583,6 +588,14 @@ def click_done_or_next_button(bot: BaseAutomator, timeout: int = 10) -> bool:
         if not bot.d:
             break
 
+        # If Gallery / Photo/video button is already visible, we are already on the main composer view.
+        gallery_desc = bot.d(descriptionMatches=r"(?i).*Gallery.*|.*Ảnh.*|.*Ảnh/video.*|.*Photo/video.*")
+        gallery_text = bot.d(textMatches=r"(?i).*Gallery.*|.*Ảnh.*|.*Ảnh/video.*|.*Photo/video.*")
+        if gallery_desc.exists or gallery_text.exists:
+            bot.log("ℹ️ Already on main composer view with Gallery button visible.")
+            return True
+
+        # Exact match only: avoid substring matches like 'tiếp' matching 'Video trực tiếp'
         for kw in done_keywords:
             btn = bot.d(textMatches=f"(?i)^{kw}$")
             if btn.exists:
@@ -597,18 +610,6 @@ def click_done_or_next_button(bot: BaseAutomator, timeout: int = 10) -> bool:
                 btn_desc.click()
                 bot.smart_sleep(1.5)
                 return True
-
-            w_btn = bot.get_button_by_text(kw, timeout=1)
-            if w_btn and w_btn.exists:
-                bot.log(f"👆 Clicking widget '{kw}'...")
-                w_btn.click()
-                bot.smart_sleep(1.5)
-                return True
-
-        gallery_btn = bot.d(textMatches=r"(?i).*Gallery.*|.*Ảnh.*|.*Ảnh/video.*") or bot.d(descriptionMatches=r"(?i).*Gallery.*|.*Ảnh.*|.*Ảnh/video.*")
-        if gallery_btn.exists:
-            bot.log("ℹ️ Already on main composer view with Gallery button visible.")
-            return True
 
         bot.smart_sleep(1.0)
 
@@ -665,9 +666,13 @@ def click_gallery_button(bot: BaseAutomator, timeout: int = 15) -> bool:
                 bot.smart_sleep(2.0)
                 return True
 
-        photo_item = bot.d(descriptionMatches=r"(?i).*Photo, item \d+.*|.*Ảnh, mục \d+.*|.*Photo.*taken on.*")
+        photo_item = bot.d(descriptionMatches=r"(?i).*Photo, item \d+.*|.*Ảnh, mục \d+.*|.*Photo.*taken on.*|.*Ảnh chụp vào ngày.*")
+        picker_open = (
+            bot.d(descriptionMatches=r"(?i)^Chọn nhiều file$|^Select multiple$|^Chọn album.*").exists
+            or bot.d(textMatches=r"(?i)^Chọn nhiều file$|^Select multiple$").exists
+        )
         has_retry = bot.d(textMatches=r"(?i)^retry$|^thử lại$").exists or bot.d(textMatches=r"(?i).*unexpected error.*|.*đã xảy ra lỗi.*").exists
-        if photo_item.exists or has_retry:
+        if photo_item.exists or picker_open or has_retry:
             bot.log("ℹ️ Media picker / Gallery is already open (or in retry state).")
             return True
 
