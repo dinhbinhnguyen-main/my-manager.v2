@@ -515,3 +515,68 @@ def scrcpy_cmd(
     scrcpy_mgr.watch_loop(interval_seconds=interval)
 
 
+@app.command("sync-fingerprint")
+def sync_fingerprint_cmd(
+    uids: Optional[str] = typer.Option(None, "--uids", "-u", help="Comma-separated account UIDs to check/sync"),
+    all_accounts: bool = typer.Option(True, "--all/--no-all", help="Check/sync all accounts in DB (default: True unless --uids is passed)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview normalized fingerprint changes without writing DB"),
+    reset_identity: bool = typer.Option(False, "--reset-identity", help="Also regenerate android_id and serial (not recommended for live accounts)"),
+):
+    """Normalize persisted DeviceProfiles to match Redroid Android OS version, 15-digit IMEI, and real vendor MAC (preserving resolution & android_id)."""
+    from src.core.device_templates import extract_android_version
+    from src.core.fingerprint import detect_redroid_android_version, normalize_persisted_profile
+    from src.db.repository import DeviceProfileRepository
+
+    target_ver = detect_redroid_android_version(manager.image)
+    if uids:
+        uid_list = [u.strip() for u in uids.split(",") if u.strip()]
+        accounts = [acc for u in uid_list if (acc := AccountRepository.get_by_uid(u)) is not None]
+    elif all_accounts:
+        accounts = AccountRepository.list_all(limit=100000)
+    else:
+        accounts = []
+
+    if not accounts:
+        console.print("[bold red]No matching accounts found in database.[/bold red]")
+        return
+
+    table = Table(title=f"Fingerprint Sync Preview (Target Redroid OS: Android {target_ver}, Dry-Run={dry_run})", show_lines=True)
+    table.add_column("UID", style="cyan")
+    table.add_column("Status", style="magenta")
+    table.add_column("Res (Kept)", style="dim")
+    table.add_column("Old Model / OS", style="yellow")
+    table.add_column("New Model / OS", style="green")
+    table.add_column("MAC -> New MAC", style="white")
+    table.add_column("IMEI Len", justify="center")
+
+    updated_count = 0
+    for acc in accounts:
+        dp = DeviceProfileRepository.get_by_account_uid(acc.uid)
+        if not dp:
+            continue
+        new_dp, changed = normalize_persisted_profile(dp, target_android_ver=target_ver, reset_identity=reset_identity)
+        if changed:
+            updated_count += 1
+            if not dry_run:
+                DeviceProfileRepository.add(new_dp)
+
+        old_os = extract_android_version(dp.fingerprint) or "?"
+        new_os = extract_android_version(new_dp.fingerprint) or "?"
+        st_val = acc.status.value if hasattr(acc.status, "value") else str(acc.status)
+        if len(table.rows) < 30 or changed:
+            table.add_row(
+                acc.uid,
+                st_val,
+                f"{dp.width}x{dp.height}@{dp.dpi}",
+                f"{dp.brand} {dp.model} (:{old_os})",
+                f"{new_dp.brand} {new_dp.model} (:{new_os})",
+                f"{dp.mac_address} -> {new_dp.mac_address}" if dp.mac_address != new_dp.mac_address else new_dp.mac_address,
+                f"{len(dp.imei)}->{len(new_dp.imei)}",
+            )
+
+    console.print(table)
+    action_word = "Would normalize" if dry_run else "Normalized"
+    console.print(f"[bold green]✔ {action_word} {updated_count}/{len(accounts)} device profiles (containers will rolling-recreate on next start_instance).[/bold green]")
+
+
+

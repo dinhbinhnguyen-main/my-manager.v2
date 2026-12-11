@@ -144,6 +144,7 @@ def install_apk_status(
                             apk_path=str(target_apk),
                             use_proxy=use_proxy,
                             max_concurrent=max_concurrent,
+                            offline_only=(not use_proxy),
                         )
                         AccountRepository.bind_container(acc.uid, inst.container_id, inst.device_profile_id or "")
                         target_container_name = inst.container_name
@@ -171,6 +172,7 @@ def install_apk_status(
                         apk_path=str(target_apk),
                         use_proxy=use_proxy,
                         max_concurrent=max_concurrent,
+                        offline_only=(not use_proxy),
                     )
                     AccountRepository.bind_container(acc_uid, inst.container_id, inst.device_profile_id or "")
                     target_container_name = inst.container_name
@@ -179,7 +181,12 @@ def install_apk_status(
                     logger.error(f"Failed to auto-recreate container for UID '{acc_uid}': {e}")
                     return "failed"
 
-            manager.start_instance(c_name, use_proxy=use_proxy, max_concurrent=max_concurrent)
+            manager.start_instance(
+                c_name,
+                use_proxy=use_proxy,
+                max_concurrent=max_concurrent,
+                offline_only=(not use_proxy),
+            )
 
         client = adb_client_cls(port=adb_port)
         if not client.wait_for_boot(timeout_sec=35):

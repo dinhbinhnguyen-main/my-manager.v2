@@ -164,22 +164,22 @@ def run_account_action(
 
     acc = AccountRepository.get_by_uid(uid) or Account(uid=uid, password="", username=f"User_{uid}")
 
-    is_proxy_required = action_clean in PROXY_REQUIRED_ACTIONS or bool(params.get("require_proxy", False))
+    is_proxy_required = True
     _emit(on_progress, {"uid": uid, "stage": "acquiring_proxy", "message": f"Acquiring proxy for {uid}..."})
     proxy, was_cancelled, proxy_err = acquire_proxy_with_cancel(
         uid=uid,
         require_proxy=is_proxy_required,
-        max_wait_sec=30.0,
+        max_wait_sec=90.0,
         cancel_event=cancel_event,
     )
     if was_cancelled:
         return {"uid": uid, "action": action, "success": False, "cancelled": True, "error": proxy_err}
-    if not proxy and is_proxy_required:
-        msg = f"No available proxy in pool for UID {uid} (proxy required for '{action}')"
+    if not proxy:
+        msg = proxy_err or f"No available proxy in pool for UID {uid} (proxy required for '{action}')"
         _emit(on_progress, {"uid": uid, "stage": "failed", "message": msg})
         return {"uid": uid, "action": action, "success": False, "cancelled": False, "error": msg}
 
-    proxy_url = proxy.url if proxy else None
+    proxy_url = proxy.url
     redroid_inst = None
     automator = None
     cancelled = False
@@ -190,7 +190,14 @@ def run_account_action(
             return {"uid": uid, "action": action, "success": False, "cancelled": True, "error": "Cancelled"}
 
         _emit(on_progress, {"uid": uid, "stage": "starting_container", "message": f"Preparing Redroid container for {uid}..."})
-        redroid_inst = ensure_container_running(uid=uid, proxy_url=proxy_url, use_proxy=True, manager=manager)
+        redroid_inst = ensure_container_running(
+            uid=uid,
+            proxy_url=proxy_url,
+            use_proxy=True,
+            manager=manager,
+            proxy=proxy,
+            cancel_event=cancel_event,
+        )
 
         if is_cancelled(cancel_event):
             cancelled = True
@@ -303,7 +310,7 @@ def run_group_scrcpy_queue(
 
             try:
                 proxy, was_cancelled, _ = acquire_proxy_with_cancel(
-                    uid=uid, require_proxy=True, max_wait_sec=10.0, cancel_event=cancel_event
+                    uid=uid, require_proxy=True, max_wait_sec=90.0, cancel_event=cancel_event
                 )
                 if was_cancelled:
                     break
@@ -312,7 +319,14 @@ def run_group_scrcpy_queue(
                         stats["failed"] += 1
                     continue
 
-                inst = ensure_container_running(uid=uid, proxy_url=proxy.url, use_proxy=True, manager=manager)
+                inst = ensure_container_running(
+                    uid=uid,
+                    proxy_url=proxy.url,
+                    use_proxy=True,
+                    manager=manager,
+                    proxy=proxy,
+                    cancel_event=cancel_event,
+                )
 
                 if open_fb and not is_cancelled(cancel_event):
                     try:

@@ -1,6 +1,8 @@
 """Proxy Rotation Service for proxyxoay.shop and Proxy Lifecycle Management."""
 
+import ipaddress
 import re
+import threading
 import time
 import logging
 import requests
@@ -114,20 +116,82 @@ class ProxyService:
             logger.error(f"Proxy API returned status {status_code}: {message}")
             return False, None, f"API error ({status_code}): {message}", status_code
 
+    @staticmethod
+    def is_rotation_api_url(proxy_url: str) -> bool:
+        low = (proxy_url or "").strip().lower()
+        return "api" in low or "key=" in low or ".php" in low
+
+    @staticmethod
+    def probe_proxy_outbound_ip(
+        formatted_url: str,
+        host_ip: Optional[str] = None,
+        timeout: float = 6.0,
+    ) -> Tuple[bool, str]:
+        """Verifies from host that `formatted_url` is reachable and its outbound IP differs from `host_ip`."""
+        proxies = {"http": formatted_url, "https": formatted_url}
+        outbound_ip = ""
+        for url in ("https://api.ipify.org", "http://ip-api.com/line/?fields=query"):
+            try:
+                resp = requests.get(url, proxies=proxies, timeout=timeout)
+                if resp.status_code == 200:
+                    cand = resp.text.strip().splitlines()[0].strip()
+                    ipaddress.ip_address(cand)
+                    outbound_ip = cand
+                    break
+            except Exception:
+                continue
+        if not outbound_ip:
+            return False, f"Proxy endpoint '{formatted_url}' unreachable during pre-flight probe"
+
+        if host_ip is None:
+            from src.redroid.proxy_configurator import ContainerProxyConfigurator
+            host_ip = ContainerProxyConfigurator.get_host_public_ip(timeout=4.0)
+
+        if host_ip and outbound_ip == host_ip:
+            return False, f"Proxy pre-flight leak: outbound IP {outbound_ip} matches host IP {host_ip}"
+        return True, outbound_ip
+
     @classmethod
     def acquire_and_rotate_proxy(
-        cls, 
-        account_uid: str, 
+        cls,
+        account_uid: str,
         proxy_url_override: Optional[str] = None,
-        max_retries: int = 10
+        max_retries: int = 10,
+        cancel_event: Optional[threading.Event] = None,
+        existing_proxy: Optional[Proxy] = None,
+        verify_outbound: bool = True,
     ) -> Tuple[Optional[Proxy], Optional[Dict[str, Any]], str]:
         """
         Locks an available Proxy URL from DB for account_uid, calls rotation API, and returns parsed proxy dict.
         Strict logic based on API status:
-        - If status == 100: Proxy rotated successfully -> Return immediately.
-        - If status == 101: Proxy in cooldown (e.g. 'Con 18s moi co the doi proxy') -> Freeze thread for XXs and retry calling API.
+        - If status == 100: Proxy rotated successfully -> Pre-flight probe & return.
+        - If status == 101: Proxy in cooldown (e.g. 'Con 18s moi co the doi proxy') -> Interruptibly sleep XXs and retry.
         """
-        if proxy_url_override:
+        if existing_proxy is not None:
+            proxy = existing_proxy
+        elif proxy_url_override:
+            if not cls.is_rotation_api_url(proxy_url_override):
+                raw = proxy_url_override.replace("http://", "").replace("https://", "")
+                parsed_direct = cls.parse_proxy_http_string(raw)
+                if not parsed_direct and "://" in proxy_url_override:
+                    from urllib.parse import urlparse
+                    u = urlparse(proxy_url_override)
+                    if u.hostname and u.port:
+                        parsed_direct = {
+                            "host": u.hostname,
+                            "port": u.port,
+                            "user": u.username,
+                            "pass": u.password,
+                            "formatted_url": proxy_url_override,
+                            "raw": proxy_url_override,
+                        }
+                if parsed_direct:
+                    if verify_outbound:
+                        ok, detail = cls.probe_proxy_outbound_ip(parsed_direct["formatted_url"])
+                        if not ok:
+                            return None, None, detail
+                    dummy = Proxy(url=proxy_url_override, status=ProxyStatus.WORKING, assigned_account_uid=account_uid, current_proxy_http=parsed_direct["formatted_url"])
+                    return dummy, parsed_direct, "Direct proxy validated."
             proxy = ProxyRepository.add(Proxy(url=proxy_url_override, status=ProxyStatus.WORKING, assigned_account_uid=account_uid))
         else:
             proxy = ProxyRepository.acquire_available_proxy(account_uid)
@@ -135,11 +199,29 @@ class ProxyService:
         if not proxy:
             return None, None, "No available Proxy URL in database (all are working or unavailable)."
 
+        def _sleep(sec: float) -> bool:
+            if cancel_event is not None:
+                return cancel_event.wait(timeout=sec)
+            time.sleep(sec)
+            return False
+
+        msg = "Unknown error"
         for attempt in range(1, max_retries + 1):
+            if cancel_event is not None and cancel_event.is_set():
+                return proxy, None, "Cancelled while acquiring proxy"
+
             success, parsed_proxy, msg, status_code = cls.rotate_proxy_api(proxy.url)
 
-            # STATUS == 100 -> Successfully rotated to new IP, no freeze, return immediately!
+            # STATUS == 100 -> Successfully rotated to new IP, validate before starting container
             if success and parsed_proxy:
+                if verify_outbound:
+                    ok, detail = cls.probe_proxy_outbound_ip(parsed_proxy["formatted_url"])
+                    if not ok:
+                        logger.warning(f"Pre-flight probe failed after rotation (attempt {attempt}/{max_retries}): {detail}")
+                        msg = detail
+                        if _sleep(3):
+                            return proxy, None, "Cancelled during proxy probe retry"
+                        continue
                 proxy_target = proxy.id if proxy.id else proxy.url
                 ProxyRepository.update_current_proxy_http(proxy_target, parsed_proxy["formatted_url"])
                 proxy.current_proxy_http = parsed_proxy["formatted_url"]
@@ -156,11 +238,13 @@ class ProxyService:
                 print(
                     f"❄️ [Worker UID {account_uid}] Status 101 ({cooldown_sec}s remaining) -> Frozen for {wait_sec}s waiting for reset (Attempt {attempt}/{max_retries})..."
                 )
-                time.sleep(wait_sec)
+                if _sleep(wait_sec):
+                    return proxy, None, "Cancelled during proxy rotation cooldown"
             else:
                 # Other system/network error (not status 101), wait 5s and retry
                 logger.warning(f"Proxy API non-101 error: {msg}. Retrying in 5s...")
-                time.sleep(5)
+                if _sleep(5):
+                    return proxy, None, "Cancelled during proxy API retry"
 
         return proxy, None, f"Failed to acquire new proxy after {max_retries} attempts: {msg}"
 

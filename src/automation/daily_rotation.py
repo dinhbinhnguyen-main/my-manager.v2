@@ -27,8 +27,9 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from src.core.constants import MAX_CONCURRENT_REDROID_CONTAINERS
 from src.core.models import Account
-from src.db.repository import AccountRepository, SettingRepository, recover_orphan_resources
+from src.db.repository import AccountRepository, ProxyRepository, SettingRepository, recover_orphan_resources
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -253,6 +254,15 @@ def execute_daily_rotation(
         return {"total": 0, "completed": 0, "failed": 0, "dry_run": True}
 
     recover_orphan_resources(check_live_containers=True)
+    ProxyRepository.release_stale_proxies()
+    usable_proxies = [p for p in ProxyRepository.list_all() if str(getattr(p.status, "value", p.status)).lower() != "unavailable"]
+    if not usable_proxies:
+        msg = "No usable proxies registered in database (status != 'unavailable'). Aborting daily rotation (fail-closed)."
+        console.print(f"[bold red]❌ {msg}[/bold red]")
+        logger.error(msg)
+        return {"total": 0, "completed": 0, "failed": 0, "error": msg}
+
+    concurrency = max(1, min(concurrency, len(usable_proxies), MAX_CONCURRENT_REDROID_CONTAINERS))
 
     listing_accs = plan["listing_accounts"]
     feed_accs = plan["feed_accounts"]

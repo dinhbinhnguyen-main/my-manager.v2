@@ -130,7 +130,14 @@ class JobRunner:
                 message="Launching Redroid container with proxy...",
             )
 
-            redroid_inst = ensure_container_running(uid=account_uid, proxy_url=proxy.url, use_proxy=True, manager=redroid_mgr)
+            redroid_inst = ensure_container_running(
+                uid=account_uid,
+                proxy_url=proxy.url,
+                use_proxy=True,
+                manager=redroid_mgr,
+                proxy=proxy,
+                cancel_event=cancel_event,
+            )
             container_id = redroid_inst.container_id or redroid_inst.container_name
             AutomationJobRepository.update_status(job.id, status="running", container_id=container_id)
 

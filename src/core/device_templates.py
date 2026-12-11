@@ -1,6 +1,7 @@
 """Realistic device templates configuration for Redroid fingerprint spoofing."""
 
-from typing import List, Dict, Any
+import re
+from typing import List, Dict, Any, Optional
 
 DEVICE_TEMPLATES: List[Dict[str, Any]] = [
     # --- SAMSUNG ---
@@ -167,6 +168,50 @@ DEVICE_TEMPLATES: List[Dict[str, Any]] = [
     {
         "brand": "samsung",
         "manufacturer": "samsung",
+        "model": "SM-G996B",
+        "product": "t2sxxx",
+        "device": "t2s",
+        "board": "exynos2100",
+        "hardware": "exynos2100",
+        "android_version": 11,
+        "fingerprint": "samsung/t2sxxx/t2s:11/RP1A.200720.012/G996BXXU3AUID:user/release-keys",
+    },
+    {
+        "brand": "samsung",
+        "manufacturer": "samsung",
+        "model": "SM-A525F",
+        "product": "a52qnsxx",
+        "device": "a52q",
+        "board": "atoll",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "samsung/a52qnsxx/a52q:11/RP1A.200720.012/A525FXXU4AUJ2:user/release-keys",
+    },
+    {
+        "brand": "samsung",
+        "manufacturer": "samsung",
+        "model": "SM-A725F",
+        "product": "a72qnsxx",
+        "device": "a72q",
+        "board": "atoll",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "samsung/a72qnsxx/a72q:11/RP1A.200720.012/A725FXXU4AUJ1:user/release-keys",
+    },
+    {
+        "brand": "samsung",
+        "manufacturer": "samsung",
+        "model": "SM-A325F",
+        "product": "a32nsxx",
+        "device": "a32",
+        "board": "mt6769t",
+        "hardware": "mt6769t",
+        "android_version": 11,
+        "fingerprint": "samsung/a32nsxx/a32:11/RP1A.200720.012/A325FXXU2AUH3:user/release-keys",
+    },
+    {
+        "brand": "samsung",
+        "manufacturer": "samsung",
         "model": "SM-N986B",
         "product": "c2sxxx",
         "device": "c2s",
@@ -265,6 +310,17 @@ DEVICE_TEMPLATES: List[Dict[str, Any]] = [
         "board": "redfin",
         "hardware": "qcom",
         "fingerprint": "google/redfin/redfin:11/RQ3A.211001.001/7641976:user/release-keys",
+    },
+    {
+        "brand": "google",
+        "manufacturer": "Google",
+        "model": "Pixel 4a (5G)",
+        "product": "bramble",
+        "device": "bramble",
+        "board": "bramble",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "google/bramble/bramble:11/RQ3A.211001.001/7641976:user/release-keys",
     },
     {
         "brand": "google",
@@ -397,6 +453,39 @@ DEVICE_TEMPLATES: List[Dict[str, Any]] = [
         "board": "sweet",
         "hardware": "qcom",
         "fingerprint": "Redmi/sweet_global/sweet:11/RKQ1.200826.002/V12.5.6.0.RKFMIXM:user/release-keys",
+    },
+    {
+        "brand": "POCO",
+        "manufacturer": "Xiaomi",
+        "model": "M2102J20SG",
+        "product": "vayu_global",
+        "device": "vayu",
+        "board": "msmnile",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "POCO/vayu_global/vayu:11/RKQ1.200826.002/V12.5.7.0.RJUMIXM:user/release-keys",
+    },
+    {
+        "brand": "POCO",
+        "manufacturer": "Xiaomi",
+        "model": "M2012K11AG",
+        "product": "alioth_global",
+        "device": "alioth",
+        "board": "kona",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "POCO/alioth_global/alioth:11/RKQ1.200826.002/V12.5.6.0.RKHMIXM:user/release-keys",
+    },
+    {
+        "brand": "Xiaomi",
+        "manufacturer": "Xiaomi",
+        "model": "2109119DG",
+        "product": "lisa_global",
+        "device": "lisa",
+        "board": "lahaina",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "Xiaomi/lisa_global/lisa:11/RKQ1.210503.001/V12.5.8.0.RKOMIXM:user/release-keys",
     },
     {
         "brand": "POCO",
@@ -634,4 +723,125 @@ DEVICE_TEMPLATES: List[Dict[str, Any]] = [
         "hardware": "qcom",
         "fingerprint": "Nothing/Pong/Pong:13/TKQ1.221114.001/1689240892:user/release-keys",
     },
+    # --- REALME / VIVO / IQOO / SONY / ASUS (ANDROID 11) ---
+    {
+        "brand": "realme",
+        "manufacturer": "Realme",
+        "model": "RMX3085",
+        "product": "RMX3085",
+        "device": "RE5473",
+        "board": "mt6785",
+        "hardware": "mt6785",
+        "android_version": 11,
+        "fingerprint": "realme/RMX3085/RE5473:11/RP1A.200720.011/1638951240:user/release-keys",
+    },
+    {
+        "brand": "realme",
+        "manufacturer": "Realme",
+        "model": "RMX3363",
+        "product": "RMX3363",
+        "device": "RE54AC",
+        "board": "lahaina",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "realme/RMX3363/RE54AC:11/RKQ1.210503.001/1641289451:user/release-keys",
+    },
+    {
+        "brand": "vivo",
+        "manufacturer": "vivo",
+        "model": "V2050",
+        "product": "PD2078F_EX",
+        "device": "PD2078F_EX",
+        "board": "lahaina",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "vivo/PD2078F_EX/PD2078F_EX:11/RP1A.200720.012/compiler09141822:user/release-keys",
+    },
+    {
+        "brand": "vivo",
+        "manufacturer": "vivo",
+        "model": "V2111",
+        "product": "PD2102F_EX",
+        "device": "PD2102F_EX",
+        "board": "mt6833",
+        "hardware": "mt6833",
+        "android_version": 11,
+        "fingerprint": "vivo/PD2102F_EX/PD2102F_EX:11/RP1A.200720.012/compiler11041510:user/release-keys",
+    },
+    {
+        "brand": "iQOO",
+        "manufacturer": "vivo",
+        "model": "I2012",
+        "product": "PD2055F_EX",
+        "device": "PD2055F_EX",
+        "board": "lahaina",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "iQOO/PD2055F_EX/PD2055F_EX:11/RP1A.200720.012/compiler10221415:user/release-keys",
+    },
+    {
+        "brand": "Sony",
+        "manufacturer": "Sony",
+        "model": "XQ-BC72",
+        "product": "XQ-BC72",
+        "device": "XQ-BC72",
+        "board": "lahaina",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "Sony/XQ-BC72/XQ-BC72:11/61.0.A.23.20/061000A023002003152819011:user/release-keys",
+    },
+    {
+        "brand": "asus",
+        "manufacturer": "asus",
+        "model": "ASUS_I006D",
+        "product": "WW_I006D",
+        "device": "ASUS_I006D",
+        "board": "lahaina",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "asus/WW_I006D/ASUS_I006D:11/RKQ1.201022.002/30.12.112.64-0:user/release-keys",
+    },
+    {
+        "brand": "OnePlus",
+        "manufacturer": "OnePlus",
+        "model": "KB2003",
+        "product": "OnePlus8T_EEA",
+        "device": "OnePlus8T",
+        "board": "kona",
+        "hardware": "qcom",
+        "android_version": 11,
+        "fingerprint": "OnePlus/OnePlus8T_EEA/OnePlus8T:11/RP1A.201005.001/2110091931:user/release-keys",
+    },
 ]
+
+
+def extract_android_version(fingerprint: str) -> Optional[int]:
+    """Extracts major Android version integer from a build fingerprint string."""
+    m = re.search(r":(\d+)(?:\.\d+)*/", fingerprint or "")
+    if m:
+        try:
+            return int(m.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+for _tmpl in DEVICE_TEMPLATES:
+    if "android_version" not in _tmpl:
+        _tmpl["android_version"] = extract_android_version(_tmpl.get("fingerprint", "")) or 11
+
+
+def get_templates_for_android_version(
+    android_version: int = 11,
+    brand: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Returns device templates matching `android_version` (and optionally `brand`, falling back to version-only)."""
+    ver_pool = [t for t in DEVICE_TEMPLATES if t.get("android_version") == android_version]
+    if not ver_pool:
+        ver_pool = list(DEVICE_TEMPLATES)
+    if brand:
+        brand_l = brand.strip().lower()
+        brand_pool = [t for t in ver_pool if str(t.get("brand", "")).strip().lower() == brand_l]
+        if brand_pool:
+            return brand_pool
+    return ver_pool

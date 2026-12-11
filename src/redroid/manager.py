@@ -1,5 +1,6 @@
 """Redroid Container Lifecycle Manager."""
 
+import json
 import getpass
 import os
 import re
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import platform
 from typing import Optional, List, Dict, Tuple
+from urllib.parse import urlparse
 
 try:
     import docker
@@ -34,9 +36,16 @@ from src.core.constants import (
     get_adb_host,
     get_adb_target,
 )
-from src.core.fingerprint import DeviceProfile, generate_device_profile
-from src.core.models import RedroidInstance
+from src.core.fingerprint import (
+    DeviceProfile,
+    detect_redroid_android_version,
+    generate_device_profile,
+    is_valid_hardware_mac,
+    normalize_persisted_profile,
+)
+from src.core.models import Proxy, RedroidInstance
 from src.db.repository import (
+    AccountRepository,
     RedroidRepository,
     DeviceProfileRepository,
     SettingRepository,
@@ -297,6 +306,122 @@ class RedroidManager:
                 first_warned = True
             time.sleep(2.0)
 
+    @staticmethod
+    def _parse_proxy_host_port(proxy_url: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
+        if not proxy_url:
+            return None, None
+        parsed = urlparse(proxy_url if "://" in proxy_url else f"http://{proxy_url}")
+        return parsed.hostname, parsed.port
+
+    def _apply_zero_second_firewall_or_fail(
+        self,
+        container_name: str,
+        proxy_formatted_url: Optional[str],
+        offline_only: bool = False,
+    ) -> None:
+        proxy_host, proxy_port = self._parse_proxy_host_port(proxy_formatted_url)
+        ok = ContainerProxyConfigurator.apply_zero_second_firewall(
+            container_name=container_name,
+            proxy_host=proxy_host,
+            proxy_port=proxy_port,
+            offline_only=offline_only,
+        )
+        if not ok:
+            subprocess.run(["docker", "stop", container_name], capture_output=True)
+            RedroidRepository.update_status(container_name, "stopped")
+            raise RuntimeError(
+                f"Zero-second firewall lockdown failed for '{container_name}'. Container stopped (fail-closed)."
+            )
+
+    def _build_docker_run_cmd(
+        self,
+        container_name: str,
+        adb_port: int,
+        scrcpy_port: int,
+        storage_dir: Path,
+        device_profile: DeviceProfile,
+    ) -> List[str]:
+        build_prop_params = device_profile.to_build_prop_dict()
+        cmd_args = [f"{k}={v}" for k, v in build_prop_params.items()]
+        cmd_args.append(f"androidboot.serialno={device_profile.serial}")
+        cmd_args.append(f"androidboot.redroid_width={device_profile.width}")
+        cmd_args.append(f"androidboot.redroid_height={device_profile.height}")
+        cmd_args.append(f"androidboot.redroid_dpi={device_profile.dpi}")
+        cmd_args.append("androidboot.use_memfd=1")
+
+        fps_val = int(os.getenv("REDROID_FPS", "15"))
+        cmd_args.append(f"androidboot.redroid_fps={fps_val}")
+
+        gpu_mode = os.getenv("REDROID_GPU_MODE", "guest").strip().lower()
+        use_host_gpu = False
+        if gpu_mode == "host" or (gpu_mode == "auto" and platform.system() == "Linux" and Path("/dev/dri/renderD128").exists()):
+            use_host_gpu = True
+            cmd_args.append("androidboot.redroid_gpu_mode=host")
+            cmd_args.append("androidboot.redroid_gpu_node=/dev/dri/renderD128")
+        else:
+            cmd_args.append("androidboot.redroid_gpu_mode=guest")
+
+        extra_docker_flags: List[str] = []
+        if use_host_gpu:
+            extra_docker_flags.extend(["--device", "/dev/dri"])
+        if is_valid_hardware_mac(device_profile.mac_address):
+            extra_docker_flags.extend(["--mac-address", device_profile.mac_address])
+
+        return [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            container_name,
+            "--privileged",
+        ] + extra_docker_flags + [
+            "-v",
+            f"{storage_dir}:/data",
+            "-p",
+            f"{adb_port}:5555",
+            "-p",
+            f"{scrcpy_port}:8000",
+            self.image,
+        ] + cmd_args
+
+    def _container_needs_recreate(self, container_name: str, profile: DeviceProfile) -> bool:
+        """Checks if an existing container's Docker Cmd / MAC is out of sync with `profile`."""
+        try:
+            res = subprocess.run(
+                [
+                    "docker",
+                    "inspect",
+                    "--format={{json .Config.Cmd}}||{{.Config.MacAddress}}",
+                    container_name,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+            if res.returncode != 0:
+                return False
+            raw = res.stdout.strip()
+            cmd_raw, mac_raw = (raw.split("||", 1) + [""])[:2]
+            cmd_list = json.loads(cmd_raw) if cmd_raw else []
+            cmd_set = set(str(x) for x in cmd_list)
+
+            required = {
+                f"ro.build.fingerprint={profile.fingerprint}",
+                "ro.build.tags=release-keys",
+                "ro.build.type=user",
+                f"ro.product.vendor.model={profile.model}",
+                f"ro.vendor.build.fingerprint={profile.fingerprint}",
+            }
+            if not required.issubset(cmd_set):
+                return True
+            if is_valid_hardware_mac(profile.mac_address):
+                if mac_raw.strip().lower() != profile.mac_address.strip().lower():
+                    return True
+            return False
+        except Exception as e:
+            logger.debug(f"Could not inspect container '{container_name}' for recreate check: {e}")
+            return False
+
     def create_instance(
         self,
         account_uid: str,
@@ -305,8 +430,11 @@ class RedroidManager:
         apk_path: Optional[str] = None,
         use_proxy: bool = True,
         max_concurrent: Optional[int] = None,
+        offline_only: bool = False,
+        cancel_event: Optional[threading.Event] = None,
+        existing_proxy: Optional[Proxy] = None,
     ) -> RedroidInstance:
-        """Spawns a new Redroid docker container with assigned device fingerprint, optional proxy, and Facebook APK."""
+        """Spawns a new Redroid docker container with assigned device fingerprint, zero-second firewall, and Facebook APK."""
         self.ensure_docker_ready(timeout_sec=30.0)
         account_uid = re.sub(r'[\'"\s]', "", str(account_uid))
         running_count = self.get_total_running_containers()
@@ -320,64 +448,46 @@ class RedroidManager:
                 logger.error(msg)
                 raise RuntimeError(msg)
 
+        target_ver = detect_redroid_android_version(self.image)
         if not device_profile:
             persisted = DeviceProfileRepository.get_by_account_uid(account_uid)
             if persisted:
-                device_profile = persisted
+                device_profile, _ = normalize_persisted_profile(persisted, target_android_ver=target_ver)
                 logger.info(
                     f"Reusing persisted DeviceProfile '{device_profile.id}' ({device_profile.brand} {device_profile.model}) for UID {account_uid}"
                 )
             else:
-                device_profile = generate_device_profile()
+                device_profile = generate_device_profile(android_version=target_ver)
+        else:
+            device_profile, _ = normalize_persisted_profile(device_profile, target_android_ver=target_ver)
 
         DeviceProfileRepository.add(device_profile)
 
-        # Acquire and rotate a Proxy URL for this account if use_proxy is True
+        # Acquire, rotate, and pre-flight probe Proxy BEFORE creating/starting container (Fail-Closed)
         parsed_proxy = None
-        if use_proxy:
-            proxy_obj, parsed_proxy, proxy_msg = ProxyService.acquire_and_rotate_proxy(
-                account_uid=account_uid, proxy_url_override=proxy_url
+        if use_proxy and not offline_only:
+            _, parsed_proxy, proxy_msg = ProxyService.acquire_and_rotate_proxy(
+                account_uid=account_uid,
+                proxy_url_override=proxy_url,
+                cancel_event=cancel_event,
+                existing_proxy=existing_proxy,
+                verify_outbound=True,
             )
-            if parsed_proxy:
-                logger.info(
-                    f"Assigned proxy {parsed_proxy['formatted_url']} to UID {account_uid}"
+            if not parsed_proxy:
+                raise RuntimeError(
+                    f"Fail-closed: could not acquire/verify proxy before creating container for UID {account_uid}: {proxy_msg}"
                 )
-            else:
-                logger.warning(
-                    f"Could not assign proxy for UID {account_uid}: {proxy_msg}"
-                )
-        else:
-            logger.info(f"Proxy disabled for UID {account_uid} (using default IP).")
+            logger.info(
+                f"Assigned & verified proxy {parsed_proxy['formatted_url']} for UID {account_uid}"
+            )
+        elif offline_only:
+            logger.info(f"Offline-only firewall mode enabled for UID {account_uid} (100% internet blocked).")
 
         with self._lock:
             adb_port = self.find_available_adb_port(account_uid=account_uid)
             scrcpy_port = adb_port + 2000
             container_name = f"{DEFAULT_CONTAINER_PREFIX}{account_uid}"
             storage_dir = self.get_container_storage_dir(account_uid)
-
-            # Environment variables and build.prop parameters
-            build_prop_params = device_profile.to_build_prop_dict()
-            cmd_args = []
-            for prop_key, prop_val in build_prop_params.items():
-                cmd_args.append(f"{prop_key}={prop_val}")
-            cmd_args.append(f"androidboot.redroid_width={device_profile.width}")
-            cmd_args.append(f"androidboot.redroid_height={device_profile.height}")
-            cmd_args.append(f"androidboot.redroid_dpi={device_profile.dpi}")
-            cmd_args.append("androidboot.use_memfd=1")
-
-            # Performance optimizations: FPS throttling (saves 40-60% CPU on guest rendering)
-            fps_val = int(os.getenv("REDROID_FPS", "15"))
-            cmd_args.append(f"androidboot.redroid_fps={fps_val}")
-
-            # Optional GPU acceleration mode (host on Linux if /dev/dri exists or requested, guest fallback)
-            gpu_mode = os.getenv("REDROID_GPU_MODE", "guest").strip().lower()
-            use_host_gpu = False
-            if gpu_mode == "host" or (gpu_mode == "auto" and platform.system() == "Linux" and Path("/dev/dri/renderD128").exists()):
-                use_host_gpu = True
-                cmd_args.append("androidboot.redroid_gpu_mode=host")
-                cmd_args.append("androidboot.redroid_gpu_node=/dev/dri/renderD128")
-            else:
-                cmd_args.append("androidboot.redroid_gpu_mode=guest")
 
             logger.info(
                 f"Creating Redroid container {container_name} on ADB port {adb_port}..."
@@ -386,27 +496,13 @@ class RedroidManager:
             # Ensure any old container with the same name is removed
             subprocess.run(["docker", "rm", "-f", container_name], capture_output=True)
 
-            # Construct Docker run command
-            extra_docker_flags = []
-            if use_host_gpu:
-                extra_docker_flags.extend(["--device", "/dev/dri"])
-
-            docker_cmd = [
-                "docker",
-                "run",
-                "-d",
-                "--name",
-                container_name,
-                "--privileged",
-            ] + extra_docker_flags + [
-                "-v",
-                f"{storage_dir}:/data",
-                "-p",
-                f"{adb_port}:5555",
-                "-p",
-                f"{scrcpy_port}:8000",
-                self.image,
-            ] + cmd_args
+            docker_cmd = self._build_docker_run_cmd(
+                container_name=container_name,
+                adb_port=adb_port,
+                scrcpy_port=scrcpy_port,
+                storage_dir=storage_dir,
+                device_profile=device_profile,
+            )
 
             try:
                 res = subprocess.run(
@@ -428,14 +524,19 @@ class RedroidManager:
                 RedroidRepository.add_or_update(instance)
             except subprocess.CalledProcessError as e:
                 logger.error(f"Failed to create Redroid container: {e.stderr}")
-                # Release proxy lock on failure
-                if use_proxy:
+                if use_proxy and not offline_only:
                     ProxyService.release_proxy(account_uid)
                 raise RuntimeError(f"Docker container creation failed: {e.stderr}")
 
+        # Apply zero-second firewall immediately after container creation
+        self._apply_zero_second_firewall_or_fail(
+            container_name=container_name,
+            proxy_formatted_url=parsed_proxy["formatted_url"] if parsed_proxy else None,
+            offline_only=offline_only,
+        )
+
         # Post-boot initialization outside creation lock
         try:
-            # Wait for Android OS to boot before applying post-boot configs
             adb_client = ADBClient(port=adb_port)
             logger.info(
                 f"Waiting for Redroid OS (Port {adb_port}) to finish booting..."
@@ -446,7 +547,7 @@ class RedroidManager:
             self._apply_post_boot_fingerprint(adb_port, device_profile)
 
             # Configure proxy inside Redroid if available
-            if use_proxy and parsed_proxy:
+            if use_proxy and not offline_only and parsed_proxy:
                 configurator = ContainerProxyConfigurator(get_adb_target(adb_port))
                 if not configurator.setup_proxy(parsed_proxy["formatted_url"]):
                     logger.warning(
@@ -460,9 +561,9 @@ class RedroidManager:
             self.disable_system_animations(container_name)
 
             logger.info(
-                f"Container '{container_name}' created and initialized. Waiting 10s for container to stabilize..."
+                f"Container '{container_name}' created and initialized. Waiting 5s for container to stabilize..."
             )
-            time.sleep(10.0)
+            time.sleep(5.0)
 
             return instance
         except Exception as e:
@@ -578,8 +679,26 @@ class RedroidManager:
         return "not_found"
 
     def stop_instance(self, target: str):
-        """Stops a Redroid container, updates DB status, and releases bound proxy."""
+        """Stops Facebook & clears stale proxy inside container, stops Docker container, and releases proxy."""
         c_name, acc_uid = self.resolve_target(target)
+        try:
+            if self.get_live_docker_status(c_name) == "running":
+                subprocess.run(
+                    [
+                        "docker",
+                        "exec",
+                        "-u",
+                        "0",
+                        c_name,
+                        "sh",
+                        "-c",
+                        f"am force-stop {FB_KATANA_PACKAGE} 2>/dev/null || true; settings put global http_proxy :0 2>/dev/null || true",
+                    ],
+                    capture_output=True,
+                    timeout=4,
+                )
+        except Exception:
+            pass
         subprocess.run(["docker", "stop", c_name], capture_output=True)
         RedroidRepository.update_status(c_name, "stopped")
         if acc_uid:
@@ -619,51 +738,83 @@ class RedroidManager:
         logger.info(f"Stopped all {stopped_count} running Redroid containers.")
         return stopped_count
 
+    def _resolve_proxy_url_ref(self, proxy_url: Optional[str]) -> Optional[str]:
+        if not proxy_url:
+            return proxy_url
+        from src.db.repository import ProxyRepository
+        proxies = ProxyRepository.list_all()
+        if str(proxy_url).isdigit():
+            matched = [p for p in proxies if p.id == int(proxy_url)]
+            return matched[0].url if matched else proxy_url
+        matched = [p for p in proxies if p.name == proxy_url or p.url == proxy_url]
+        return matched[0].url if matched else proxy_url
+
+    def _acquire_proxy_before_boot(
+        self,
+        acc_uid: Optional[str],
+        proxy_url: Optional[str],
+        use_proxy: bool,
+        offline_only: bool,
+        cancel_event: Optional[threading.Event] = None,
+        existing_proxy: Optional[Proxy] = None,
+    ) -> Optional[str]:
+        """Acquires, rotates, and pre-flight probes a proxy BEFORE starting/creating container (fail-closed)."""
+        if offline_only or not use_proxy:
+            return None
+        resolved_ref = self._resolve_proxy_url_ref(proxy_url)
+        if acc_uid:
+            _, parsed_proxy, proxy_msg = ProxyService.acquire_and_rotate_proxy(
+                account_uid=acc_uid,
+                proxy_url_override=resolved_ref,
+                cancel_event=cancel_event,
+                existing_proxy=existing_proxy,
+                verify_outbound=True,
+            )
+            if not parsed_proxy:
+                raise RuntimeError(
+                    f"Fail-closed: could not acquire/verify proxy for UID {acc_uid}: {proxy_msg}"
+                )
+            return parsed_proxy["formatted_url"]
+
+        if resolved_ref:
+            _, parsed_proxy, proxy_msg = ProxyService.acquire_and_rotate_proxy(
+                account_uid="standalone",
+                proxy_url_override=resolved_ref,
+                cancel_event=cancel_event,
+                verify_outbound=True,
+            )
+            if not parsed_proxy:
+                raise RuntimeError(f"Fail-closed: proxy verification failed: {proxy_msg}")
+            return parsed_proxy["formatted_url"]
+
+        raise RuntimeError("Fail-closed: proxy required but no account UID or proxy URL provided.")
+
     def _apply_proxy_for_container(
         self,
         c_name: str,
         acc_uid: Optional[str],
         inst: Optional[RedroidInstance],
-        proxy_url: Optional[str],
+        formatted_proxy_url: Optional[str],
         use_proxy: bool,
+        offline_only: bool = False,
     ) -> None:
-        """Applies or clears Android global HTTP proxy on a running container."""
+        """Applies Android global HTTP proxy (or clears it in offline_only mode) on a running container."""
         if not inst or not inst.adb_port:
             return
         configurator = ContainerProxyConfigurator(get_adb_target(inst.adb_port))
-        if not use_proxy:
+        if offline_only or not use_proxy or not formatted_proxy_url:
             configurator.clear_proxy()
+            return
+
+        inst.proxy_url = formatted_proxy_url
+        RedroidRepository.add_or_update(inst)
+        if configurator.setup_proxy(formatted_proxy_url):
             logger.info(
-                f"Container '{c_name}' running with default direct IP (global proxy cleared)."
-            )
-            return
-
-        if not acc_uid and not proxy_url:
-            return
-
-        if acc_uid:
-            _, parsed_proxy, proxy_msg = ProxyService.acquire_and_rotate_proxy(
-                account_uid=acc_uid, proxy_url_override=proxy_url
+                f"Assigned and configured proxy '{formatted_proxy_url}' for container '{c_name}'."
             )
         else:
-            parsed_proxy = {"formatted_url": proxy_url}
-            proxy_msg = "direct proxy_url"
-
-        if parsed_proxy:
-            formatted = parsed_proxy["formatted_url"]
-            inst.proxy_url = formatted
-            RedroidRepository.add_or_update(inst)
-            if configurator.setup_proxy(formatted):
-                logger.info(
-                    f"Assigned and configured proxy '{formatted}' for container '{c_name}'."
-                )
-            else:
-                logger.warning(
-                    f"Proxy verification failed for container '{c_name}' ({formatted})."
-                )
-        else:
-            logger.warning(
-                f"Could not assign proxy when starting container '{c_name}': {proxy_msg}"
+            raise RuntimeError(
+                f"Fail-closed: Android global http_proxy verification failed for '{c_name}' ({formatted_proxy_url})."
             )
 
     def start_instance(
@@ -672,21 +823,43 @@ class RedroidManager:
         proxy_url: Optional[str] = None,
         use_proxy: bool = True,
         max_concurrent: Optional[int] = None,
+        offline_only: bool = False,
+        cancel_event: Optional[threading.Event] = None,
+        existing_proxy: Optional[Proxy] = None,
     ):
-        """Starts an existing Redroid container, acquires/configures proxy (if use_proxy=True), and updates DB status."""
+        """
+        Starts an existing Redroid container with:
+        1) Pre-boot proxy rotation & pre-flight probe (fail-closed)
+        2) Rolling DB fingerprint normalization + container recreate (preserving /data) if stale
+        3) Zero-second MM_PROXY_GUARD iptables/ip6tables lockdown immediately after start
+        """
         self.ensure_docker_ready(timeout_sec=30.0)
         c_name, acc_uid = self.resolve_target(target)
+        if not use_proxy and not offline_only:
+            raise RuntimeError("Fail-closed: starting container without proxy is only permitted when offline_only=True.")
 
         # Check if container exists in Docker
         docker_status = self.get_live_docker_status(c_name)
         if docker_status == "running":
             logger.info(f"Container '{c_name}' is already running.")
             inst = RedroidRepository.get_by_identifier(c_name)
-            self._apply_proxy_for_container(c_name, acc_uid, inst, proxy_url, use_proxy)
+            formatted_proxy_url = self._acquire_proxy_before_boot(
+                acc_uid=acc_uid,
+                proxy_url=proxy_url,
+                use_proxy=use_proxy,
+                offline_only=offline_only,
+                cancel_event=cancel_event,
+                existing_proxy=existing_proxy,
+            )
+            subprocess.run(
+                ["docker", "exec", "-u", "0", c_name, "sh", "-c", f"am force-stop {FB_KATANA_PACKAGE} 2>/dev/null || true"],
+                capture_output=True,
+                timeout=4,
+            )
+            self._apply_zero_second_firewall_or_fail(c_name, formatted_proxy_url, offline_only=offline_only)
+            self._apply_proxy_for_container(c_name, acc_uid, inst, formatted_proxy_url, use_proxy, offline_only=offline_only)
             return
         elif docker_status == "not_found":
-            from src.db.repository import AccountRepository
-
             acc = AccountRepository.get_by_uid(acc_uid) if acc_uid else None
             if acc:
                 logger.info(
@@ -697,6 +870,9 @@ class RedroidManager:
                     proxy_url=proxy_url,
                     use_proxy=use_proxy,
                     max_concurrent=max_concurrent,
+                    offline_only=offline_only,
+                    cancel_event=cancel_event,
+                    existing_proxy=existing_proxy,
                 )
                 AccountRepository.bind_container(
                     acc_uid, new_inst.container_id, new_inst.device_profile_id or ""
@@ -722,33 +898,85 @@ class RedroidManager:
                 logger.error(msg)
                 raise RuntimeError(msg)
 
-        # Resolve proxy_url target if passed as ID or Name
-        if use_proxy and proxy_url and acc_uid:
-            from src.db.repository import ProxyRepository
-
-            if str(proxy_url).isdigit():
-                proxies = ProxyRepository.list_all()
-                matched = [p for p in proxies if p.id == int(proxy_url)]
-                if matched:
-                    proxy_url = matched[0].url
-            else:
-                proxies = ProxyRepository.list_all()
-                matched = [
-                    p for p in proxies if p.name == proxy_url or p.url == proxy_url
-                ]
-                if matched:
-                    proxy_url = matched[0].url
-
-        start_res = subprocess.run(
-            ["docker", "start", c_name], capture_output=True, text=True
+        # 1) Acquire, rotate, and probe proxy BEFORE starting container
+        formatted_proxy_url = self._acquire_proxy_before_boot(
+            acc_uid=acc_uid,
+            proxy_url=proxy_url,
+            use_proxy=use_proxy,
+            offline_only=offline_only,
+            cancel_event=cancel_event,
+            existing_proxy=existing_proxy,
         )
-        if start_res.returncode != 0:
-            err = start_res.stderr.strip() or f"Failed to start container '{c_name}'"
-            logger.error(f"Cannot start container '{c_name}': {err}")
-            raise RuntimeError(f"Cannot start container '{c_name}': {err}")
 
-        RedroidRepository.update_status(c_name, "running")
-        logger.info(f"Container '{c_name}' started.")
+        # 2) Normalize persisted DeviceProfile & check if container shell needs rolling recreate
+        inst = RedroidRepository.get_by_identifier(c_name)
+        target_ver = detect_redroid_android_version(self.image)
+        persisted_dp = None
+        if acc_uid:
+            persisted_dp = (
+                DeviceProfileRepository.get_by_id(inst.device_profile_id)
+                if (inst and inst.device_profile_id)
+                else None
+            ) or DeviceProfileRepository.get_by_account_uid(acc_uid)
+            if persisted_dp:
+                persisted_dp, changed = normalize_persisted_profile(persisted_dp, target_android_ver=target_ver)
+                if changed:
+                    DeviceProfileRepository.add(persisted_dp)
+                    logger.info(
+                        f"🔧 Normalized DeviceProfile '{persisted_dp.id}' for UID {acc_uid}: "
+                        f"{persisted_dp.brand} {persisted_dp.model} (MAC={persisted_dp.mac_address}, IMEI={persisted_dp.imei})"
+                    )
+
+        recreated = False
+        if inst and persisted_dp and acc_uid and self._container_needs_recreate(c_name, persisted_dp):
+            logger.info(
+                f"🔄 Rolling recreate of container '{c_name}' to sync Treble fingerprint & hardware MAC (preserving /data)..."
+            )
+            storage_dir = self.get_container_storage_dir(acc_uid)
+            adb_port = inst.adb_port if inst.adb_port >= DEFAULT_ADB_START_PORT else self.find_available_adb_port(account_uid=acc_uid)
+            scrcpy_port = inst.scrcpy_port or (adb_port + 2000)
+            subprocess.run(["docker", "rm", "-f", c_name], capture_output=True)
+            docker_cmd = self._build_docker_run_cmd(
+                container_name=c_name,
+                adb_port=adb_port,
+                scrcpy_port=scrcpy_port,
+                storage_dir=storage_dir,
+                device_profile=persisted_dp,
+            )
+            res = subprocess.run(docker_cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                err = res.stderr.strip() or f"Failed to recreate container '{c_name}'"
+                logger.error(f"Cannot recreate container '{c_name}': {err}")
+                raise RuntimeError(f"Cannot recreate container '{c_name}': {err}")
+            new_cid = res.stdout.strip()[:12]
+            inst.container_id = new_cid
+            inst.adb_port = adb_port
+            inst.scrcpy_port = scrcpy_port
+            inst.status = "running"
+            inst.device_profile_id = persisted_dp.id
+            inst.proxy_url = formatted_proxy_url
+            RedroidRepository.add_or_update(inst)
+            AccountRepository.bind_container(acc_uid, new_cid, persisted_dp.id)
+            recreated = True
+            logger.info(f"Container '{c_name}' recreated cleanly ({new_cid}) with /data preserved.")
+
+        if not recreated:
+            start_res = subprocess.run(
+                ["docker", "start", c_name], capture_output=True, text=True
+            )
+            if start_res.returncode != 0:
+                err = start_res.stderr.strip() or f"Failed to start container '{c_name}'"
+                logger.error(f"Cannot start container '{c_name}': {err}")
+                raise RuntimeError(f"Cannot start container '{c_name}': {err}")
+            RedroidRepository.update_status(c_name, "running")
+            logger.info(f"Container '{c_name}' started.")
+
+        # 3) Zero-second firewall lockdown IMMEDIATELY after container start/recreate
+        self._apply_zero_second_firewall_or_fail(
+            c_name,
+            formatted_proxy_url=formatted_proxy_url,
+            offline_only=offline_only,
+        )
 
         inst = RedroidRepository.get_by_identifier(c_name)
         if inst and inst.adb_port:
@@ -757,29 +985,35 @@ class RedroidManager:
                 f"Waiting for container '{c_name}' (Port {inst.adb_port}) to finish booting..."
             )
             adb_client.wait_for_boot(timeout_sec=30)
+            subprocess.run(
+                ["adb", "-s", get_adb_target(inst.adb_port), "shell", f"am force-stop {FB_KATANA_PACKAGE}"],
+                capture_output=True,
+                timeout=5,
+            )
 
         # Ensure correct app sandbox permissions for Facebook app
         self.ensure_app_permissions(c_name)
         self.hide_virtual_keyboard(c_name)
         self.disable_system_animations(c_name)
 
-        if acc_uid and inst and inst.adb_port:
-            persisted_dp = (
-                DeviceProfileRepository.get_by_id(inst.device_profile_id)
-                if inst.device_profile_id
-                else None
-            ) or DeviceProfileRepository.get_by_account_uid(acc_uid)
-            if persisted_dp:
-                device_tweaks.apply_post_boot_fingerprint(inst.adb_port, persisted_dp)
+        if acc_uid and inst and inst.adb_port and persisted_dp:
+            device_tweaks.apply_post_boot_fingerprint(inst.adb_port, persisted_dp)
 
-        # Acquire and configure (or clear) proxy
-        self._apply_proxy_for_container(c_name, acc_uid, inst, proxy_url, use_proxy)
+        # Configure Android global HTTP proxy (or clear if offline_only)
+        self._apply_proxy_for_container(
+            c_name,
+            acc_uid,
+            inst,
+            formatted_proxy_url=formatted_proxy_url,
+            use_proxy=use_proxy,
+            offline_only=offline_only,
+        )
 
         # Stabilization delay after starting container
         logger.info(
-            f"Container '{c_name}' started and configured. Waiting 10s for container to stabilize..."
+            f"Container '{c_name}' started and configured. Waiting 5s for container to stabilize..."
         )
-        time.sleep(10.0)
+        time.sleep(5.0)
 
     def _delete_container_storage(self, storage_dir: Path):
         """Deletes container data directory on disk, bypassing root/read-only ownership created by Android/Docker."""

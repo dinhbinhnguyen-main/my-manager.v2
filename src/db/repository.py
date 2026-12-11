@@ -331,10 +331,22 @@ class DeviceProfileRepository:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     brand=excluded.brand,
+                    manufacturer=excluded.manufacturer,
                     model=excluded.model,
+                    product=excluded.product,
+                    device=excluded.device,
+                    board=excluded.board,
+                    hardware=excluded.hardware,
+                    fingerprint=excluded.fingerprint,
                     android_id=excluded.android_id,
                     imei=excluded.imei,
                     mac_address=excluded.mac_address,
+                    serial=excluded.serial,
+                    width=excluded.width,
+                    height=excluded.height,
+                    dpi=excluded.dpi,
+                    locale=excluded.locale,
+                    timezone=excluded.timezone,
                     sim_operator_name=excluded.sim_operator_name,
                     sim_operator_numeric=excluded.sim_operator_numeric,
                     sim_country_iso=excluded.sim_country_iso;
@@ -375,6 +387,16 @@ class DeviceProfileRepository:
             return None
 
     @staticmethod
+    def list_all() -> List[DeviceProfile]:
+        with get_db_cursor() as cursor:
+            cursor.execute("SELECT * FROM device_profiles")
+            results: List[DeviceProfile] = []
+            for row in cursor.fetchall():
+                cleaned = {k: v for k, v in dict(row).items() if v is not None}
+                results.append(DeviceProfile(**cleaned))
+            return results
+
+    @staticmethod
     def get_by_account_uid(account_uid: str) -> Optional[DeviceProfile]:
         """Looks up the persisted DeviceProfile linked to an account UID (via accounts or redroid_instances)."""
         if not account_uid:
@@ -405,6 +427,16 @@ class DeviceProfileRepository:
                 cleaned = {k: v for k, v in dict(row).items() if v is not None}
                 return DeviceProfile(**cleaned)
             return None
+
+    @staticmethod
+    def list_all() -> List[DeviceProfile]:
+        with get_db_cursor() as cursor:
+            cursor.execute("SELECT * FROM device_profiles")
+            results: List[DeviceProfile] = []
+            for row in cursor.fetchall():
+                cleaned = {k: v for k, v in dict(row).items() if v is not None}
+                results.append(DeviceProfile(**cleaned))
+            return results
 
 
 class ProxyRepository:

@@ -13,12 +13,12 @@ logger = logging.getLogger(__name__)
 
 _IME_DISABLE_SH = (
     "settings put secure show_ime_with_hard_keyboard 0; "
-    "for pkg in $(pm list packages 2>/dev/null | grep -iE 'inputmethod|keyboard|gboard' | grep -v 'inputdevices' | cut -d: -f2); do "
-    '  pm disable-user --user 0 "$pkg" 2>/dev/null; '
-    '  pm disable "$pkg" 2>/dev/null; '
+    "for pkg in $(pm list packages -d 2>/dev/null | grep -iE 'inputmethod|keyboard|gboard' | grep -v 'inputdevices' | cut -d: -f2); do "
+    '  pm enable "$pkg" 2>/dev/null; '
+    '  pm enable --user 0 "$pkg" 2>/dev/null; '
     "done; "
     "for ime in $(ime list -a -s 2>/dev/null); do "
-    '  ime disable "$ime" 2>/dev/null; '
+    '  ime enable "$ime" 2>/dev/null; '
     "done"
 )
 
@@ -35,9 +35,9 @@ _IME_ENABLE_SH = (
 )
 
 _ANIMATION_DISABLE_SH = (
-    "settings put global window_animation_scale 0; "
-    "settings put global transition_animation_scale 0; "
-    "settings put global animator_duration_scale 0;"
+    "settings put global window_animation_scale 0.15; "
+    "settings put global transition_animation_scale 0.15; "
+    "settings put global animator_duration_scale 0.15;"
 )
 
 
@@ -82,17 +82,21 @@ def _run_container_or_adb_sh(
 
 
 def apply_post_boot_fingerprint(adb_port: int, profile: DeviceProfile) -> None:
-    """Applies runtime properties (android_id, locale, timezone, VN SIM carrier) via ADB after Redroid boots."""
+    """Applies runtime properties (android_id, locale, timezone, VN SIM carrier, developer flag) via ADB."""
     adb_target = get_adb_target(adb_port)
     time.sleep(3)
     subprocess.run(["adb", "connect", adb_target], capture_output=True)
     shell_script = (
         f"settings put secure android_id {profile.android_id}; "
+        "settings put global development_settings_enabled 0; "
         f"setprop persist.sys.timezone '{profile.timezone}'; "
         f"setprop persist.sys.locale '{profile.locale}'; "
         f"setprop gsm.sim.operator.alpha '{profile.sim_operator_name}'; "
         f"setprop gsm.sim.operator.numeric '{profile.sim_operator_numeric}'; "
-        f"setprop gsm.sim.operator.iso-country '{profile.sim_country_iso}'"
+        f"setprop gsm.sim.operator.iso-country '{profile.sim_country_iso}'; "
+        f"setprop gsm.operator.alpha '{profile.sim_operator_name}'; "
+        f"setprop gsm.operator.numeric '{profile.sim_operator_numeric}'; "
+        f"setprop gsm.operator.iso-country '{profile.sim_country_iso}'"
     )
     subprocess.run(
         ["adb", "-s", adb_target, "shell", shell_script],
@@ -122,14 +126,14 @@ def is_virtual_keyboard_hidden(target: str, resolve_target_fn: Callable[[str], T
                 c_name,
                 "sh",
                 "-c",
-                "pm list packages -e 2>/dev/null | grep -iE 'inputmethod|keyboard|gboard' | grep -v 'inputdevices' | cut -d: -f2",
+                "settings get secure show_ime_with_hard_keyboard 2>/dev/null",
             ],
             capture_output=True,
             text=True,
             timeout=5,
         )
         if res.returncode == 0:
-            return len(res.stdout.strip()) == 0
+            return res.stdout.strip() == "0"
     except Exception:
         pass
     return False

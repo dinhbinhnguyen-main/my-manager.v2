@@ -30,7 +30,7 @@ def sleep_interruptible(seconds: float, cancel_event: Optional[threading.Event])
 def acquire_proxy_with_cancel(
     uid: str,
     require_proxy: bool = True,
-    max_wait_sec: float = 30.0,
+    max_wait_sec: float = 90.0,
     poll_interval_sec: float = 2.0,
     cancel_event: Optional[threading.Event] = None,
 ) -> Tuple[Optional[Proxy], bool, Optional[str]]:
@@ -63,37 +63,47 @@ def ensure_container_running(
     proxy_url: Optional[str] = None,
     use_proxy: bool = True,
     manager: Optional[RedroidManager] = None,
+    proxy: Optional[Proxy] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> RedroidInstance:
-    """Ensures the Redroid container for `uid` is running, proxy/QUIC configured, and IP verified."""
+    """Ensures the Redroid container for `uid` is running with zero-second firewall and dual-check isolation."""
+    if use_proxy and not proxy_url and not proxy:
+        raise RuntimeError(f"Fail-closed: proxy is required to start container for UID {uid}.")
+
+    resolved_proxy_url = proxy_url or (proxy.url if proxy else None)
     mgr = manager or RedroidManager()
     inst = RedroidRepository.get_by_account_uid(uid)
     if not inst:
-        inst = mgr.create_instance(account_uid=uid, proxy_url=proxy_url, use_proxy=use_proxy)
+        inst = mgr.create_instance(
+            account_uid=uid,
+            proxy_url=resolved_proxy_url,
+            use_proxy=use_proxy,
+            cancel_event=cancel_event,
+            existing_proxy=proxy,
+        )
         AccountRepository.bind_container(uid, inst.container_id, inst.device_profile_id or "")
     else:
-        live_status = mgr.get_live_docker_status(inst.container_name)
-        if live_status == "stopped":
-            mgr.start_instance(inst.container_name, proxy_url=proxy_url, use_proxy=use_proxy)
-            inst = RedroidRepository.get_by_account_uid(uid) or inst
-        elif live_status == "not_found":
-            inst = mgr.create_instance(account_uid=uid, proxy_url=proxy_url, use_proxy=use_proxy)
-            AccountRepository.bind_container(uid, inst.container_id, inst.device_profile_id or "")
-        elif proxy_url:
-            try:
-                ContainerProxyConfigurator.configure_proxy_for_container(inst.container_name, proxy_url)
-            except Exception as pe:
-                logger.warning(f"Warning applying dynamic proxy on {inst.container_name}: {pe}")
+        mgr.start_instance(
+            inst.container_name,
+            proxy_url=resolved_proxy_url,
+            use_proxy=use_proxy,
+            cancel_event=cancel_event,
+            existing_proxy=proxy,
+        )
+        inst = RedroidRepository.get_by_account_uid(uid) or inst
 
-    if isinstance(inst, RedroidInstance) and use_proxy and proxy_url:
-        if _setting_enabled("block_quic_udp_443", "true"):
-            ContainerProxyConfigurator.block_quic_udp_443(inst.container_name)
+    if isinstance(inst, RedroidInstance) and use_proxy and resolved_proxy_url:
         if _setting_enabled("strict_verify_container_ip_before_launch", "true"):
-            ok, detail = ContainerProxyConfigurator.verify_container_public_ip(
+            ok, detail = ContainerProxyConfigurator.verify_container_network_isolation(
                 get_adb_target(inst.adb_port)
             )
             if not ok:
+                try:
+                    mgr.stop_instance(inst.container_name)
+                except Exception:
+                    pass
                 raise RuntimeError(
-                    f"Proxy IP verification failed for '{inst.container_name}': {detail}"
+                    f"Proxy IP verification failed (network isolation) for '{inst.container_name}': {detail}"
                 )
 
     return inst

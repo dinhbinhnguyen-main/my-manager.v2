@@ -61,6 +61,97 @@ class ContainerProxyConfigurator:
         return False
 
     @classmethod
+    def apply_zero_second_firewall(
+        cls,
+        container_name: str,
+        proxy_host: Optional[str] = None,
+        proxy_port: Optional[int] = None,
+        offline_only: bool = False,
+        max_wait_sec: float = 4.0,
+    ) -> bool:
+        """
+        Installs strict fail-closed OUTPUT firewall (`MM_PROXY_GUARD` + IPv6 block) immediately
+        after container start/run so Facebook/Android cannot leak host IP via QUIC, DNS, STUN, or raw TCP.
+        """
+        if not container_name:
+            return False
+
+        if not offline_only and (not proxy_host or not proxy_port):
+            logger.error(f"Refusing to apply firewall on '{container_name}': missing proxy_host/proxy_port")
+            return False
+
+        proxy_rules = ""
+        if not offline_only and proxy_host and proxy_port:
+            proxy_rules = (
+                f"iptables -A MM_PROXY_GUARD -p tcp -d {proxy_host} --dport {int(proxy_port)} -j ACCEPT; "
+                "iptables -A MM_PROXY_GUARD -p udp -d 1.1.1.1 --dport 53 -j ACCEPT; "
+                "iptables -A MM_PROXY_GUARD -p tcp -d 1.1.1.1 --dport 53 -j ACCEPT; "
+                "iptables -A MM_PROXY_GUARD -p udp -d 1.0.0.1 --dport 53 -j ACCEPT; "
+                "iptables -A MM_PROXY_GUARD -p tcp -d 1.0.0.1 --dport 53 -j ACCEPT; "
+            )
+
+        fw_script = (
+            "set -e; "
+            "if command -v ip6tables >/dev/null 2>&1; then "
+            "  ip6tables -N MM_PROXY_GUARD6 2>/dev/null || ip6tables -F MM_PROXY_GUARD6; "
+            "  ip6tables -D OUTPUT -j MM_PROXY_GUARD6 2>/dev/null || true; "
+            "  ip6tables -A MM_PROXY_GUARD6 -o lo -j ACCEPT; "
+            "  ip6tables -A MM_PROXY_GUARD6 -j DROP; "
+            "  ip6tables -I OUTPUT 1 -j MM_PROXY_GUARD6; "
+            "fi; "
+            "iptables -N MM_PROXY_GUARD 2>/dev/null || iptables -F MM_PROXY_GUARD; "
+            "iptables -D OUTPUT -j MM_PROXY_GUARD 2>/dev/null || true; "
+            "iptables -A MM_PROXY_GUARD -o lo -j ACCEPT; "
+            "iptables -A MM_PROXY_GUARD -p tcp --sport 5555 -j ACCEPT; "
+            "iptables -A MM_PROXY_GUARD -p tcp --sport 8000 -j ACCEPT; "
+            "iptables -A MM_PROXY_GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null "
+            "|| iptables -A MM_PROXY_GUARD -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true; "
+            f"{proxy_rules}"
+            "(iptables -A MM_PROXY_GUARD -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null "
+            "|| iptables -A MM_PROXY_GUARD -p tcp -j DROP); "
+            "(iptables -A MM_PROXY_GUARD -j REJECT --reject-with icmp-port-unreachable 2>/dev/null "
+            "|| iptables -A MM_PROXY_GUARD -j DROP); "
+            "iptables -I OUTPUT 1 -j MM_PROXY_GUARD; "
+            "iptables -L MM_PROXY_GUARD -n >/dev/null"
+        )
+
+        deadline = time.monotonic() + max_wait_sec
+        last_err = ""
+        while time.monotonic() < deadline:
+            try:
+                res = subprocess.run(
+                    ["docker", "exec", "-u", "0", container_name, "sh", "-c", fw_script],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if res.returncode == 0:
+                    mode_desc = "OFFLINE-ONLY" if offline_only else f"PROXY {proxy_host}:{proxy_port}"
+                    logger.info(f"🛡️ Applied zero-second MM_PROXY_GUARD ({mode_desc}) on '{container_name}'.")
+                    return True
+                last_err = (res.stderr or res.stdout or "").strip()
+            except Exception as e:
+                last_err = str(e)
+            time.sleep(0.08)
+
+        logger.error(f"Failed to apply zero-second MM_PROXY_GUARD on '{container_name}': {last_err}")
+        return False
+
+    @classmethod
+    def disable_captive_portal_and_set_dns(cls, adb_target: str) -> None:
+        """Disables Android captive portal probes and sets Zero-ECS Cloudflare DNS."""
+        cmd = (
+            "settings put global captive_portal_mode 0; "
+            "settings put global captive_portal_detection_enabled 0; "
+            "setprop net.dns1 1.1.1.1; "
+            "setprop net.dns2 1.0.0.1"
+        )
+        try:
+            subprocess.run(["adb", "-s", adb_target, "shell", cmd], capture_output=True, timeout=6)
+        except Exception as e:
+            logger.debug(f"Captive portal / DNS tweak skipped on {adb_target}: {e}")
+
+    @classmethod
     def get_host_public_ip(cls, timeout: float = 4.0) -> Optional[str]:
         """Retrieves and briefly caches the host machine's public outbound IP address."""
         now = time.monotonic()
@@ -188,6 +279,46 @@ class ContainerProxyConfigurator:
         return True, container_ip
 
     @classmethod
+    def verify_container_network_isolation(
+        cls,
+        adb_target: str,
+        expected_proxy_host: Optional[str] = None,
+        host_ip: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Dual-check network isolation before launching Facebook:
+        1) Positive tunnel check: Proxy path returns valid outbound IP != Host IP.
+        2) Negative leak check: Direct raw TCP connection bypassing proxy MUST be blocked by MM_PROXY_GUARD.
+        """
+        resolved_host_ip = host_ip if host_ip is not None else cls.get_host_public_ip()
+        ok, detail = cls.verify_container_public_ip(
+            adb_target,
+            expected_proxy_host=expected_proxy_host,
+            host_ip=resolved_host_ip,
+        )
+        if not ok:
+            return False, detail
+
+        leak_cmd = (
+            "printf 'GET / HTTP/1.1\\r\\nHost: api.ipify.org\\r\\nConnection: close\\r\\n\\r\\n' "
+            "| nc -w 2 api.ipify.org 80 2>/dev/null || true"
+        )
+        try:
+            res = subprocess.run(
+                ["adb", "-s", adb_target, "shell", leak_cmd],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+            direct_ip = cls._extract_ip_from_output(res.stdout or "")
+            if direct_ip:
+                return False, f"Direct TCP leak detected inside container (got {direct_ip} bypassing proxy)"
+        except Exception as e:
+            logger.debug(f"Direct leak probe check finished with error (expected when blocked): {e}")
+
+        return True, detail
+
+    @classmethod
     def configure_proxy_for_container(cls, container_name_or_target: str, proxy_url: str) -> bool:
         """Configures proxy on a container or ADB target (e.g. '127.0.0.1:6584' or 'redroid_fb_...')."""
         if not proxy_url:
@@ -283,6 +414,8 @@ class ContainerProxyConfigurator:
 
         for cmd in commands:
             subprocess.run(["adb", "-s", self.adb_target, "shell", cmd], capture_output=True, text=True)
+
+        self.disable_captive_portal_and_set_dns(self.adb_target)
 
         verify = subprocess.run(
             ["adb", "-s", self.adb_target, "shell", "settings", "get", "global", "http_proxy"],

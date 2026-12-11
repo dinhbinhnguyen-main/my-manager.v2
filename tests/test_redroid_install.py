@@ -42,6 +42,7 @@ class TestRedroidInstall(unittest.TestCase):
                 apk_path="data/apks/facebook.apk",
                 use_proxy=False,
                 max_concurrent=4,
+                offline_only=True,
             )
             mock_bind.assert_called_once_with("test_uid_9999", "cid12345", "prof1")
             mock_stop.assert_called_once_with("redroid_test_uid_9999")

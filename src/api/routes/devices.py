@@ -78,14 +78,19 @@ def list_devices():
 
 @router.post("/create")
 def create_device(req: DeviceCreateRequest):
+    if not req.use_proxy:
+        raise HTTPException(status_code=400, detail="Proxy is required for device creation (fail-closed).")
     mgr = RedroidManager()
-    proxy_url = None
-    proxy = None
-    if req.use_proxy:
-        proxy = ProxyRepository.acquire_available_proxy(req.uid)
-        proxy_url = proxy.url if proxy else None
+    proxy = ProxyRepository.acquire_available_proxy(req.uid)
+    if not proxy:
+        raise HTTPException(status_code=503, detail=f"No available proxy in pool for UID {req.uid}.")
 
-    inst = mgr.create_instance(account_uid=req.uid, proxy_url=proxy_url, use_proxy=req.use_proxy)
+    inst = mgr.create_instance(
+        account_uid=req.uid,
+        proxy_url=proxy.url,
+        use_proxy=True,
+        existing_proxy=proxy,
+    )
     AccountRepository.bind_container(req.uid, inst.container_id, inst.device_profile_id or "")
 
     apk_installed = False
@@ -124,7 +129,7 @@ def install_apk_batch(req: InstallApkRequest):
                 return
             was_stopped = mgr.get_live_docker_status(inst.container_name) == "stopped"
             if was_stopped:
-                mgr.start_instance(inst.container_name, use_proxy=False)
+                mgr.start_instance(inst.container_name, use_proxy=False, offline_only=True)
             adb = ADBClient(port=inst.adb_port)
             ok = adb.connect() and adb.install_apk(str(apk_path))
             if ok:
@@ -151,22 +156,22 @@ def install_apk_batch(req: InstallApkRequest):
 @router.post("/{target}/start")
 def start_device(target: str, req: Optional[DeviceStartRequest] = None):
     req = req or DeviceStartRequest()
+    if not req.use_proxy:
+        raise HTTPException(status_code=400, detail="Proxy is required to start device (fail-closed).")
     inst = _resolve_instance(target)
     if not inst:
         raise HTTPException(status_code=404, detail=f"Device '{target}' not found")
 
     mgr = RedroidManager()
     proxy_url = req.proxy_url
-    if req.use_proxy and not proxy_url and inst.account_uid:
+    proxy = None
+    if not proxy_url and inst.account_uid:
         proxy = ProxyRepository.acquire_available_proxy(inst.account_uid)
-        proxy_url = proxy.url if proxy else None
+        if not proxy:
+            raise HTTPException(status_code=503, detail=f"No available proxy in pool for UID {inst.account_uid}.")
+        proxy_url = proxy.url
 
-    mgr.start_instance(inst.container_name, proxy_url=proxy_url, use_proxy=req.use_proxy)
-    if proxy_url:
-        try:
-            ContainerProxyConfigurator.configure_proxy_for_container(inst.container_name, proxy_url)
-        except Exception:
-            pass
+    mgr.start_instance(inst.container_name, proxy_url=proxy_url, use_proxy=True, existing_proxy=proxy)
     return {"started": True, "container_name": inst.container_name, "adb_port": inst.adb_port}
 
 
