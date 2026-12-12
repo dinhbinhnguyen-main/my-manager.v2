@@ -974,7 +974,7 @@ class RedroidManager:
         # 3) Zero-second firewall lockdown IMMEDIATELY after container start/recreate
         self._apply_zero_second_firewall_or_fail(
             c_name,
-            formatted_proxy_url=formatted_proxy_url,
+            proxy_formatted_url=formatted_proxy_url,
             offline_only=offline_only,
         )
 
