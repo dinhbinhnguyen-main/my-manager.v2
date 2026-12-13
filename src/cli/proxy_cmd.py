@@ -7,6 +7,7 @@ from typing import Optional
 
 from src.core.models import Proxy, ProxyStatus
 from src.db.repository import ProxyRepository
+from src.proxy.service import ProxyService
 
 app = typer.Typer(help="Manage Proxy servers and Rotation API URLs.")
 console = Console()
@@ -25,9 +26,10 @@ def add_proxy(
     elif status.lower() == "unavailable":
         p_status = ProxyStatus.UNAVAILABLE
 
-    proxy = Proxy(name=name, url=url, status=p_status)
+    clean_url = ProxyService.normalize_rotation_url(url)
+    proxy = Proxy(name=name, url=clean_url, status=p_status)
     ProxyRepository.add(proxy)
-    console.print(f"[bold green]Added Proxy API URL successfully: '{name or url}'[/bold green]")
+    console.print(f"[bold green]Added Proxy API URL successfully: '{name or clean_url}'[/bold green]")
 
 
 @app.command("list")

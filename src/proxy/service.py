@@ -1,12 +1,14 @@
 """Proxy Rotation Service for proxyxoay.shop and Proxy Lifecycle Management."""
 
 import ipaddress
+import os
 import re
 import threading
 import time
 import logging
 import requests
 from typing import Optional, Dict, Any, Tuple
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from src.core.models import Proxy, ProxyStatus
 from src.db.repository import ProxyRepository
@@ -76,12 +78,156 @@ class ProxyService:
         return 10
 
     @staticmethod
+    def normalize_rotation_url(proxy_url: str) -> str:
+        """Normalizes rotation URLs (fixes single-slash typos like `http:/host` -> `http://host`)."""
+        clean = str(proxy_url or "").strip()
+        clean = re.sub(r"^(https?):/(?!/)", r"\1://", clean, flags=re.IGNORECASE)
+        return clean
+
+    @staticmethod
+    def is_usb4g_rotation_url(proxy_url: str) -> bool:
+        """Returns True for USB4G Proxy API endpoints like `http://192.168.1.12:5000/rotate/8081`."""
+        clean = ProxyService.normalize_rotation_url(proxy_url)
+        if "://" not in clean:
+            return False
+        parsed = urlparse(clean)
+        return bool(parsed.hostname and re.match(r"^/rotate/\d+/?$", parsed.path or ""))
+
+    @staticmethod
+    def _resolve_usb4g_api_key(query_items: list[Tuple[str, str]]) -> str:
+        for k, v in query_items:
+            if k.lower() in ("x-api-key", "api_key", "key") and v.strip():
+                return v.strip()
+        try:
+            from src.db.repository import SettingRepository
+            db_key = (SettingRepository.get("usb4g_proxy_api_key", "") or "").strip()
+            if db_key:
+                return db_key
+        except Exception:
+            pass
+        return (os.getenv("USB4G_PROXY_API_KEY", "") or "").strip()
+
+    @classmethod
+    def _rotate_usb4g_proxy_api(cls, clean_url: str) -> Tuple[bool, Optional[Dict[str, Any]], str, int]:
+        """Triggers POST `/rotate/{port}` on USB4G Proxy API and resolves `<host>:<port>` HTTP proxy."""
+        parsed_url = urlparse(clean_url)
+        match = re.match(r"^/rotate/(\d+)/?$", parsed_url.path or "")
+        if not parsed_url.hostname or not match:
+            return False, None, f"Invalid USB4G rotate URL: {clean_url}", -1
+
+        proxy_host = parsed_url.hostname
+        proxy_port = int(match.group(1))
+
+        query_items = parse_qsl(parsed_url.query, keep_blank_values=True)
+        api_key = cls._resolve_usb4g_api_key(query_items)
+
+        q_user = None
+        q_pass = None
+        fwd_query = []
+        for k, v in query_items:
+            kl = k.lower()
+            if kl in ("x-api-key", "api_key", "key"):
+                continue
+            elif kl in ("proxy_user", "user", "username"):
+                q_user = v.strip() or None
+            elif kl in ("proxy_pass", "pass", "password"):
+                q_pass = v.strip() or None
+            else:
+                fwd_query.append((k, v))
+
+        post_url = urlunparse((
+            parsed_url.scheme,
+            parsed_url.netloc,
+            parsed_url.path,
+            parsed_url.params,
+            urlencode(fwd_query),
+            "",
+        ))
+        headers = {"X-API-Key": api_key} if api_key else {}
+
+        logger.info(f"Requesting USB4G proxy rotation via POST: {post_url}")
+        try:
+            resp = requests.post(post_url, headers=headers, timeout=35)
+        except Exception as e:
+            logger.error(f"Failed to request USB4G Proxy API URL: {e}")
+            return False, None, f"Network/HTTP error: {e}", -1
+
+        try:
+            data = resp.json() if resp.content else {}
+            if not isinstance(data, dict):
+                data = {"detail": str(data)}
+        except Exception:
+            data = {"detail": (resp.text or "").strip()}
+
+        detail = str(data.get("detail") or data.get("message") or "").strip()
+
+        if resp.status_code in (401, 403):
+            msg = f"USB4G auth error ({resp.status_code}): {detail or 'Invalid API Key'}. Set 'usb4g_proxy_api_key' in Settings or '?x-api-key=...' in URL."
+            logger.error(msg)
+            return False, None, msg, resp.status_code
+
+        if resp.status_code == 429:
+            msg = detail or "USB4G rotation cooldown (429)"
+            logger.warning(f"USB4G rotation cooldown: {msg}")
+            return False, None, msg, 101
+
+        if resp.status_code != 200:
+            msg = f"USB4G API error ({resp.status_code}): {detail or resp.reason}"
+            logger.error(msg)
+            return False, None, msg, resp.status_code
+
+        if (
+            data.get("success") is False
+            or data.get("ok") is False
+            or str(data.get("status", "")).lower() in ("error", "failed")
+        ):
+            msg = detail or f"USB4G rotation failed: {data}"
+            logger.error(msg)
+            return False, None, msg, -1
+
+        raw_proxy = data.get("proxyhttp") or data.get("proxy_http") or data.get("proxy")
+        if isinstance(raw_proxy, str) and raw_proxy.strip():
+            raw_clean = re.sub(r"^https?://", "", raw_proxy.strip(), flags=re.IGNORECASE)
+            parsed_p = cls.parse_proxy_http_string(raw_clean)
+            if parsed_p:
+                logger.info(f"USB4G proxy rotated successfully! Endpoint: {parsed_p['host']}:{parsed_p['port']}")
+                return True, parsed_p, detail or f"USB4G rotated {parsed_p['host']}:{parsed_p['port']}", 100
+
+        out_host = str(data.get("host") or proxy_host).strip()
+        try:
+            out_port = int(data.get("port") or proxy_port)
+        except (TypeError, ValueError):
+            out_port = proxy_port
+        out_user = str(data.get("user") or data.get("username") or q_user or "").strip() or None
+        out_pass = str(data.get("pass") or data.get("password") or q_pass or "").strip() or None
+
+        formatted_url = (
+            f"http://{out_user}:{out_pass}@{out_host}:{out_port}"
+            if (out_user and out_pass)
+            else f"http://{out_host}:{out_port}"
+        )
+        parsed_res = {
+            "host": out_host,
+            "port": out_port,
+            "user": out_user,
+            "pass": out_pass,
+            "formatted_url": formatted_url,
+            "raw": f"{out_host}:{out_port}",
+        }
+        logger.info(f"USB4G proxy rotated successfully! Endpoint: {out_host}:{out_port}")
+        return True, parsed_res, detail or f"USB4G rotated {out_host}:{out_port}", 100
+
+    @staticmethod
     def rotate_proxy_api(proxy_url: str) -> Tuple[bool, Optional[Dict[str, Any]], str, int]:
         """
-        Sends HTTP GET request to Proxy Rotation API URL.
+        Requests proxy rotation from a Proxy Rotation API URL (supports both USB4G `POST /rotate/{port}`
+        and legacy GET APIs like `proxyxoay.shop`).
         Returns: (success: bool, parsed_proxy: Optional[Dict], message: str, status_code: int)
         """
-        clean_url = str(proxy_url).strip()
+        clean_url = ProxyService.normalize_rotation_url(proxy_url)
+        if ProxyService.is_usb4g_rotation_url(clean_url):
+            return ProxyService._rotate_usb4g_proxy_api(clean_url)
+
         logger.info(f"Requesting proxy rotation from API: {clean_url}")
         try:
             resp = requests.get(clean_url, timeout=15)
@@ -118,28 +264,34 @@ class ProxyService:
 
     @staticmethod
     def is_rotation_api_url(proxy_url: str) -> bool:
-        low = (proxy_url or "").strip().lower()
-        return "api" in low or "key=" in low or ".php" in low
+        clean = ProxyService.normalize_rotation_url(proxy_url)
+        low = clean.lower()
+        return ProxyService.is_usb4g_rotation_url(clean) or "api" in low or "key=" in low or ".php" in low
 
     @staticmethod
     def probe_proxy_outbound_ip(
         formatted_url: str,
         host_ip: Optional[str] = None,
-        timeout: float = 6.0,
+        timeout: float = 8.0,
     ) -> Tuple[bool, str]:
         """Verifies from host that `formatted_url` is reachable and its outbound IP differs from `host_ip`."""
         proxies = {"http": formatted_url, "https": formatted_url}
         outbound_ip = ""
-        for url in ("https://api.ipify.org", "http://ip-api.com/line/?fields=query"):
-            try:
-                resp = requests.get(url, proxies=proxies, timeout=timeout)
-                if resp.status_code == 200:
-                    cand = resp.text.strip().splitlines()[0].strip()
-                    ipaddress.ip_address(cand)
-                    outbound_ip = cand
-                    break
-            except Exception:
-                continue
+        for attempt in range(2):
+            for url in ("https://api.ipify.org", "http://ip-api.com/line/?fields=query"):
+                try:
+                    resp = requests.get(url, proxies=proxies, timeout=timeout)
+                    if resp.status_code == 200:
+                        cand = resp.text.strip().splitlines()[0].strip()
+                        ipaddress.ip_address(cand)
+                        outbound_ip = cand
+                        break
+                except Exception:
+                    continue
+            if outbound_ip:
+                break
+            if attempt == 0:
+                time.sleep(1.5)
         if not outbound_ip:
             return False, f"Proxy endpoint '{formatted_url}' unreachable during pre-flight probe"
 

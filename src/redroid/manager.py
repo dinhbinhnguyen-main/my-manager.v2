@@ -391,7 +391,7 @@ class RedroidManager:
                 [
                     "docker",
                     "inspect",
-                    "--format={{json .Config.Cmd}}||{{.Config.MacAddress}}",
+                    "--format={{json .Config.Cmd}}||{{range .NetworkSettings.Networks}}{{.MacAddress}}{{end}}",
                     container_name,
                 ],
                 capture_output=True,
@@ -399,6 +399,7 @@ class RedroidManager:
                 timeout=6,
             )
             if res.returncode != 0:
+                logger.warning(f"Docker inspect failed for '{container_name}' recreate check: {res.stderr.strip()}")
                 return False
             raw = res.stdout.strip()
             cmd_raw, mac_raw = (raw.split("||", 1) + [""])[:2]
@@ -411,10 +412,11 @@ class RedroidManager:
                 "ro.build.type=user",
                 f"ro.product.vendor.model={profile.model}",
                 f"ro.vendor.build.fingerprint={profile.fingerprint}",
+                f"androidboot.serialno={profile.serial}",
             }
             if not required.issubset(cmd_set):
                 return True
-            if is_valid_hardware_mac(profile.mac_address):
+            if mac_raw.strip() and is_valid_hardware_mac(profile.mac_address):
                 if mac_raw.strip().lower() != profile.mac_address.strip().lower():
                     return True
             return False

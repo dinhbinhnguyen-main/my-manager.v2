@@ -114,6 +114,39 @@ class TestRedroidInstall(unittest.TestCase):
                 self.assertEqual(res[t], "installed")
             self.assertEqual(mock_status.call_count, 4)
 
+    def test_bundle_apk_extract_package_and_install_multiple_abi_filter(self):
+        import json
+        import tempfile
+        import zipfile
+        from pathlib import Path
+        from src.automation.adb_client import ADBClient
+        from src.redroid.apk_installer import extract_apk_package_name
+
+        with tempfile.TemporaryDirectory() as td:
+            bundle = Path(td) / "outlook.apkm"
+            with zipfile.ZipFile(bundle, "w") as zf:
+                zf.writestr("info.json", json.dumps({"pname": "com.microsoft.office.outlook"}))
+                zf.writestr("base.apk", b"dummy-base")
+                zf.writestr("split_config.arm64_v8a.apk", b"dummy-arm64")
+                zf.writestr("split_config.armeabi_v7a.apk", b"dummy-armv7")
+                zf.writestr("split_config.xxhdpi.apk", b"dummy-dpi")
+
+            self.assertEqual(extract_apk_package_name(str(bundle)), "com.microsoft.office.outlook")
+
+            client = ADBClient(port=6555)
+            # Simulate macOS M2 64-only container: abilist = arm64-v8a only
+            with patch.object(client, "_get_device_abilist", return_value=["arm64-v8a"]), \
+                 patch("src.automation.adb_client.subprocess.run", return_value=MagicMock(stdout="Success\n", stderr="")) as mock_run:
+                ok = client.install_apk(str(bundle))
+                self.assertTrue(ok)
+                cmd = mock_run.call_args[0][0]
+                self.assertEqual(cmd[:5], ["adb", "-s", client.target, "install-multiple", "-r"])
+                installed_names = [Path(arg).name for arg in cmd[6:]]
+                self.assertIn("base.apk", installed_names)
+                self.assertIn("split_config.arm64_v8a.apk", installed_names)
+                self.assertIn("split_config.xxhdpi.apk", installed_names)
+                self.assertNotIn("split_config.armeabi_v7a.apk", installed_names)
+
 
 if __name__ == "__main__":
     unittest.main()

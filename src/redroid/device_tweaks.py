@@ -18,7 +18,7 @@ _IME_DISABLE_SH = (
     '  pm enable --user 0 "$pkg" 2>/dev/null; '
     "done; "
     "for ime in $(ime list -a -s 2>/dev/null); do "
-    '  ime enable "$ime" 2>/dev/null; '
+    '  ime disable "$ime" 2>/dev/null; '
     "done"
 )
 

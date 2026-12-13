@@ -226,6 +226,7 @@ def init_db(force: bool = False):
         )
         default_settings = [
             ("gemini_api_key", ""),
+            ("usb4g_proxy_api_key", ""),
             ("gemini_model", "gemini-3.8-flash"),
             ("gemini_vision_model", "gemini-4-hydrogen"),
             ("gemini_fallback_model", "gemini-3.5-flash-lite"),

@@ -147,3 +147,65 @@ def test_build_docker_run_cmd_includes_mac_and_hardware():
     assert f"androidboot.serialno={dp.serial}" in cmd
     assert "ro.build.tags=release-keys" in cmd
     assert "ro.build.type=user" in cmd
+
+
+def test_usb4g_proxy_api_detection_normalization_and_post_rotation():
+    from src.proxy.service import ProxyService
+
+    # Fixes missing slash typo and detects USB4G rotation URL
+    norm = ProxyService.normalize_rotation_url("http:/192.168.1.12:5000/rotate/8081")
+    assert norm == "http://192.168.1.12:5000/rotate/8081"
+    assert ProxyService.is_usb4g_rotation_url("http:/192.168.1.12:5000/rotate/8081") is True
+    assert ProxyService.is_rotation_api_url("http://192.168.1.12:5000/rotate/8081") is True
+
+    # POST /rotate/8081 with x-api-key from SettingRepository
+    fake_resp = MagicMock(status_code=200, content=b'{"status": "ok", "ip": "171.225.10.2"}')
+    fake_resp.json.return_value = {"status": "ok", "ip": "171.225.10.2"}
+    with patch("src.db.repository.SettingRepository.get", return_value="secret-4g-key"), \
+         patch("src.proxy.service.requests.post", return_value=fake_resp) as mock_post:
+        ok, parsed, msg, code = ProxyService.rotate_proxy_api("http:/192.168.1.12:5000/rotate/8081")
+        assert ok is True
+        assert code == 100
+        assert parsed is not None
+        assert parsed["host"] == "192.168.1.12"
+        assert parsed["port"] == 8081
+        assert parsed["formatted_url"] == "http://192.168.1.12:8081"
+        assert mock_post.call_args[0][0] == "http://192.168.1.12:5000/rotate/8081"
+        assert mock_post.call_args[1]["headers"] == {"X-API-Key": "secret-4g-key"}
+
+    # Query ?x-api-key=... overrides setting and strips auth param from POST URL
+    with patch("src.db.repository.SettingRepository.get", return_value=""), \
+         patch("src.proxy.service.requests.post", return_value=fake_resp) as mock_post:
+        ok, parsed, msg, code = ProxyService.rotate_proxy_api("http://192.168.1.12:5000/rotate/8082?x-api-key=qkey&force=true")
+        assert ok is True
+        assert parsed["formatted_url"] == "http://192.168.1.12:8082"
+        assert mock_post.call_args[0][0] == "http://192.168.1.12:5000/rotate/8082?force=true"
+        assert mock_post.call_args[1]["headers"] == {"X-API-Key": "qkey"}
+
+    # 401/403 returns clear auth error
+    unauth_resp = MagicMock(status_code=403, content=b'{"detail":"Invalid API Key"}', reason="Forbidden")
+    unauth_resp.json.return_value = {"detail": "Invalid API Key"}
+    with patch("src.db.repository.SettingRepository.get", return_value=""), \
+         patch("src.proxy.service.requests.post", return_value=unauth_resp):
+        ok, parsed, msg, code = ProxyService.rotate_proxy_api("http://192.168.1.12:5000/rotate/8081")
+        assert ok is False
+        assert code == 403
+        assert "usb4g_proxy_api_key" in msg
+
+
+def test_container_needs_recreate_detects_legacy_cmd_and_handles_empty_stopped_mac():
+    import json
+
+    mgr = RedroidManager(image="remote-android/redroid:11.0.0-latest")
+    dp = generate_device_profile(android_version=11)
+
+    legacy_cmd = json.dumps(["ro.product.model=SM-S908B", "ro.build.fingerprint=samsung/b0qxxx/b0q:12/SP1A/1:user/release-keys"])
+    with patch("src.redroid.manager.subprocess.run", return_value=MagicMock(returncode=0, stdout=f"{legacy_cmd}||\n", stderr="")):
+        assert mgr._container_needs_recreate("redroid_fb_old", dp) is True
+
+    synced_cmd = json.dumps([f"{k}={v}" for k, v in dp.to_build_prop_dict().items()] + [f"androidboot.serialno={dp.serial}"])
+    # Stopped container has empty NetworkSettings MAC -> should NOT trigger infinite recreate
+    with patch("src.redroid.manager.subprocess.run", return_value=MagicMock(returncode=0, stdout=f"{synced_cmd}||\n", stderr="")):
+        assert mgr._container_needs_recreate("redroid_fb_new", dp) is False
+
+

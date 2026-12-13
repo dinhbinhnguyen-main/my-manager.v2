@@ -164,10 +164,11 @@ class ScrcpyManager:
             "--window-title",
             title,
             "--no-audio",
+            "--no-mouse-hover",
             "--max-size",
-            "640",
+            "720",
             "--max-fps",
-            "15",
+            "30",
             "--video-bit-rate",
             "2M",
             "--shortcut-mod=lctrl,rctrl,lalt,lsuper",
@@ -184,8 +185,11 @@ class ScrcpyManager:
             ])
 
         env = os.environ.copy()
-        if sys.platform.startswith("linux") and ("DISPLAY" not in env or not env["DISPLAY"]):
-            env["DISPLAY"] = ":0"
+        if sys.platform.startswith("linux"):
+            if env.get("WAYLAND_DISPLAY") and "SDL_VIDEODRIVER" not in env:
+                env["SDL_VIDEODRIVER"] = "wayland"
+            elif "DISPLAY" not in env or not env["DISPLAY"]:
+                env["DISPLAY"] = ":0"
 
         try:
             logger.info(f"Opening scrcpy window for {adb_target} ('{title}') at {bounds}...")

@@ -1,9 +1,13 @@
 """ADB Client wrapper and app manager for Redroid instances."""
 
+import re
 import time
 import logging
 import subprocess
-from typing import Optional
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import List, Optional, Tuple
 
 from src.core.constants import DEFAULT_ADB_START_PORT, get_adb_host
 
@@ -58,18 +62,123 @@ class ADBClient:
         ]
         return package_name in packages or f"package:{package_name}" in res.stdout
 
+    BUNDLE_EXTENSIONS = {".apkm", ".xapk", ".apks"}
+    _ABI_PATTERNS = (
+        ("arm64-v8a", ("arm64-v8a", "arm64_v8a")),
+        ("armeabi-v7a", ("armeabi-v7a", "armeabi_v7a")),
+        ("armeabi", ("armeabi",)),
+        ("x86_64", ("x86_64", "x86-64")),
+        ("x86", ("x86",)),
+    )
+
+    def _get_device_abilist(self) -> List[str]:
+        """Reads supported CPU ABIs from the Redroid device in priority order."""
+        try:
+            res = subprocess.run(
+                ["adb", "-s", self.target, "shell", "getprop ro.product.cpu.abilist"],
+                capture_output=True, text=True, timeout=5,
+            )
+            raw = (res.stdout or "").strip()
+            if not raw:
+                res2 = subprocess.run(
+                    ["adb", "-s", self.target, "shell", "getprop ro.product.cpu.abi"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                raw = (res2.stdout or "").strip()
+            if raw:
+                return [a.strip().lower() for a in raw.split(",") if a.strip()]
+        except Exception:
+            pass
+        return ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]
+
+    @classmethod
+    def _detect_apk_abi(cls, filename: str) -> Optional[str]:
+        low = filename.lower()
+        for canonical, aliases in cls._ABI_PATTERNS:
+            for alias in aliases:
+                if re.search(rf"(?:^|[._-]){re.escape(alias)}(?:[._-]|$)", low):
+                    return canonical
+        return None
+
+    @classmethod
+    def _select_bundle_apks(cls, extracted_apks: List[Path], device_abilist: List[str]) -> List[Path]:
+        """Selects base + non-ABI splits + best matching ABI split(s) for `device_abilist`."""
+        base_apks: List[Path] = []
+        non_abi_splits: List[Path] = []
+        abi_splits: List[Tuple[str, Path]] = []
+
+        for apk in sorted(extracted_apks, key=lambda p: p.name.lower()):
+            name_low = apk.name.lower()
+            if name_low == "base.apk" or name_low.endswith("_base.apk"):
+                base_apks.append(apk)
+                continue
+            abi = cls._detect_apk_abi(apk.name)
+            if abi:
+                abi_splits.append((abi, apk))
+            else:
+                non_abi_splits.append(apk)
+
+        selected: List[Path] = list(base_apks) + list(non_abi_splits)
+        if abi_splits:
+            chosen_abi = None
+            available_abis = {abi for abi, _ in abi_splits}
+            for dev_abi in device_abilist:
+                if dev_abi in available_abis:
+                    chosen_abi = dev_abi
+                    break
+            if chosen_abi:
+                selected.extend(p for abi, p in abi_splits if abi == chosen_abi)
+            else:
+                logger.warning(f"No ABI split matched device abilist {device_abilist}; available: {sorted(available_abis)}")
+
+        return selected or list(extracted_apks)
+
     def install_apk(self, apk_path: str) -> bool:
-        """Installs an APK file into Redroid container."""
+        """Installs a standalone `.apk` or split bundle (`.apkm`, `.xapk`, `.apks`) into Redroid."""
         logger.info(f"Installing {apk_path} on {self.target}...")
-        res = subprocess.run(
-            ["adb", "-s", self.target, "install", "-r", "-g", apk_path],
-            capture_output=True, text=True
-        )
-        if "Success" in res.stdout:
-            logger.info(f"APK installed successfully on {self.target}")
-            return True
-        logger.error(f"Failed to install APK: {res.stdout} {res.stderr}")
-        return False
+        p = Path(apk_path)
+        if p.suffix.lower() not in self.BUNDLE_EXTENSIONS:
+            res = subprocess.run(
+                ["adb", "-s", self.target, "install", "-r", "-g", apk_path],
+                capture_output=True, text=True
+            )
+            if "Success" in res.stdout:
+                logger.info(f"APK installed successfully on {self.target}")
+                return True
+            logger.error(f"Failed to install APK: {res.stdout} {res.stderr}")
+            return False
+
+        with tempfile.TemporaryDirectory(prefix="mm_apk_bundle_") as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            try:
+                with zipfile.ZipFile(str(p), "r") as zf:
+                    for member in zf.infolist():
+                        if member.filename.lower().endswith(".apk") and not member.is_dir():
+                            target_file = tmp_path / Path(member.filename).name
+                            with zf.open(member) as src, open(target_file, "wb") as dst:
+                                dst.write(src.read())
+            except Exception as e:
+                logger.error(f"Failed to extract APK bundle '{apk_path}': {e}")
+                return False
+
+            extracted_apks = list(tmp_path.glob("*.apk"))
+            if not extracted_apks:
+                logger.error(f"No .apk files found inside bundle '{apk_path}'")
+                return False
+
+            device_abilist = self._get_device_abilist()
+            selected_apks = self._select_bundle_apks(extracted_apks, device_abilist)
+            logger.info(
+                f"Installing {len(selected_apks)}/{len(extracted_apks)} bundle APK(s) "
+                f"for ABI {device_abilist} on {self.target}..."
+            )
+            cmd = ["adb", "-s", self.target, "install-multiple", "-r", "-g", *[str(a) for a in selected_apks]]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if "Success" in res.stdout:
+                logger.info(f"Bundle APK installed successfully on {self.target}")
+                return True
+            logger.error(f"Failed to install bundle APK: {res.stdout} {res.stderr}")
+            return False
 
     def launch_app(self, package_name: str):
         """Launches an application by package name."""

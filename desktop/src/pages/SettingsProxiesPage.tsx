@@ -46,6 +46,7 @@ interface SettingsProxiesPageProps {
 
 const SETTING_KEYS = [
   { key: "gemini_api_key", label: "Gemini API Key", type: "password" },
+  { key: "usb4g_proxy_api_key", label: "USB4G Proxy API Key (x-api-key)", type: "password" },
   { key: "crm_server_url", label: "CRM Server URL", type: "text" },
   { key: "redroid_adb_host", label: "Redroid ADB Host (127.0.0.1 / LAN IP)", type: "text" },
   { key: "max_concurrent_containers", label: "Max Concurrent Containers", type: "text" },

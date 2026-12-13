@@ -41,7 +41,7 @@ def create_proxies(req: ProxyCreateRequest):
     created: List[Dict[str, Any]] = []
     if req.urls_text:
         for idx, line in enumerate(req.urls_text.splitlines(), start=1):
-            clean = line.strip()
+            clean = ProxyService.normalize_rotation_url(line)
             if not clean or clean.startswith("#"):
                 continue
             p = ProxyRepository.add(Proxy(name=f"{req.name or 'Proxy'}_{idx}", url=clean, status=ProxyStatus.AVAILABLE))
@@ -49,7 +49,8 @@ def create_proxies(req: ProxyCreateRequest):
         return {"created": len(created), "items": created}
 
     if req.url:
-        p = ProxyRepository.add(Proxy(name=req.name or "Proxy", url=req.url.strip(), status=ProxyStatus.AVAILABLE))
+        clean_url = ProxyService.normalize_rotation_url(req.url)
+        p = ProxyRepository.add(Proxy(name=req.name or "Proxy", url=clean_url, status=ProxyStatus.AVAILABLE))
         return {"created": 1, "items": [p.model_dump(mode="json")]}
 
     raise HTTPException(status_code=400, detail="Provide 'url' or 'urls_text'")

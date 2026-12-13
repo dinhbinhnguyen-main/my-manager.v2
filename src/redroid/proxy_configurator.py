@@ -354,12 +354,12 @@ class ContainerProxyConfigurator:
         if not proxy_url:
             return False
 
-        # If a proxy rotation API URL is passed (e.g. proxyxoay.shop/api/get.php), rotate and extract HTTP proxy
-        if "api" in proxy_url.lower() or "key=" in proxy_url.lower() or ".php" in proxy_url.lower():
+        # If a proxy rotation API URL is passed (e.g. proxyxoay.shop or USB4G /rotate/{port}), rotate & resolve
+        from src.proxy.service import ProxyService
+        proxy_url = ProxyService.normalize_rotation_url(proxy_url)
+        if ProxyService.is_rotation_api_url(proxy_url):
             logger.info(f"Resolving HTTP proxy IP:PORT from rotation API URL: {proxy_url[:45]}...")
             try:
-                from src.proxy.service import ProxyService
-
                 success, parsed_proxy, msg, status = ProxyService.rotate_proxy_api(proxy_url)
                 if success and parsed_proxy and "formatted_url" in parsed_proxy:
                     proxy_url = parsed_proxy["formatted_url"]

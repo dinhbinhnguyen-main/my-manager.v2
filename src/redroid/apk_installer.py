@@ -1,10 +1,12 @@
 """APK manifest inspection and single/batch installation helpers for Redroid."""
 
+import json
 import logging
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -18,11 +20,39 @@ logger = logging.getLogger(__name__)
 
 
 def extract_apk_package_name(apk_path: str) -> Optional[str]:
-    """Extracts Android package name from an APK file using system tools or binary XML inspection."""
+    """Extracts Android package name from a `.apk` or bundle (`.apkm`, `.xapk`, `.apks`)."""
     if not apk_path:
         return None
     p = Path(apk_path)
     if not p.exists():
+        return None
+
+    if p.suffix.lower() in {".apkm", ".xapk", ".apks"}:
+        try:
+            with zipfile.ZipFile(str(p), "r") as z:
+                names = set(z.namelist())
+                for meta_name in ("manifest.json", "info.json"):
+                    if meta_name in names:
+                        try:
+                            meta = json.loads(z.read(meta_name).decode("utf-8", errors="ignore"))
+                            pkg = meta.get("package_name") or meta.get("pname") or meta.get("package")
+                            if isinstance(pkg, str) and "." in pkg:
+                                return pkg.strip()
+                        except Exception:
+                            pass
+                apk_entries = [n for n in z.namelist() if n.lower().endswith(".apk")]
+                base_entry = next(
+                    (n for n in apk_entries if Path(n).name.lower() in ("base.apk", "base-master.apk")),
+                    apk_entries[0] if apk_entries else None,
+                )
+                if base_entry:
+                    with tempfile.TemporaryDirectory(prefix="mm_pkg_probe_") as td:
+                        tmp_apk = Path(td) / Path(base_entry).name
+                        with z.open(base_entry) as src, open(tmp_apk, "wb") as dst:
+                            dst.write(src.read())
+                        return extract_apk_package_name(str(tmp_apk))
+        except Exception:
+            pass
         return None
 
     for tool in ["apkanalyzer", "/opt/homebrew/bin/apkanalyzer", "aapt", "aapt2"]:
