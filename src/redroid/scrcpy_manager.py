@@ -174,6 +174,8 @@ class ScrcpyManager:
             "--shortcut-mod=lctrl,rctrl,lalt,lsuper",
             "--prefer-text",
             "--keyboard=sdk",
+            "--mouse=sdk",
+            "--mouse-bind=bhsn",
         ]
 
         if bounds:
@@ -186,8 +188,13 @@ class ScrcpyManager:
 
         env = os.environ.copy()
         if sys.platform.startswith("linux"):
-            if env.get("WAYLAND_DISPLAY") and "SDL_VIDEODRIVER" not in env:
-                env["SDL_VIDEODRIVER"] = "wayland"
+            # Prefer X11/XWayland when DISPLAY is available: SDL2 Wayland can stick modifiers/multi-touch
+            # and breaks wmctrl window positioning in window_layout.py.
+            if "SDL_VIDEODRIVER" not in env:
+                if env.get("DISPLAY"):
+                    env["SDL_VIDEODRIVER"] = "x11"
+                elif env.get("WAYLAND_DISPLAY"):
+                    env["SDL_VIDEODRIVER"] = "wayland"
             elif "DISPLAY" not in env or not env["DISPLAY"]:
                 env["DISPLAY"] = ":0"
 
