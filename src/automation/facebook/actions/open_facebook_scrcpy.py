@@ -85,11 +85,14 @@ class FBOpenFacebookScrcpyAction:
         # Step 1: Ensure Facebook app is installed
         try:
             if not self.automator.adb_client.is_app_installed(package_name):
-                if DEFAULT_FB_APK_PATH.exists():
-                    logger.info(f"Facebook app not installed on port {port}. Installing from {DEFAULT_FB_APK_PATH}...")
-                    self.automator.adb_client.install_apk(str(DEFAULT_FB_APK_PATH))
+                from pathlib import Path
+                from src.redroid.apk_installer import get_default_fb_apk_path
+                fb_apk_path = DEFAULT_FB_APK_PATH if not isinstance(DEFAULT_FB_APK_PATH, Path) else get_default_fb_apk_path()
+                if fb_apk_path.exists():
+                    logger.info(f"Facebook app not installed on port {port}. Installing from {fb_apk_path}...")
+                    self.automator.adb_client.install_apk(str(fb_apk_path))
                 else:
-                    logger.warning(f"Facebook app '{package_name}' is not installed and APK was not found at {DEFAULT_FB_APK_PATH}.")
+                    logger.warning(f"Facebook app '{package_name}' is not installed and APK was not found at {fb_apk_path}.")
         except Exception as e:
             logger.warning(f"Error checking/installing Facebook app on port {port}: {e}")
 
@@ -115,8 +118,9 @@ class FBOpenFacebookScrcpyAction:
 
         logger.info(f"✔ Facebook app opened and Scrcpy window active for UID {uid}.")
 
-        # Step 5: Wait for user to close Scrcpy window
+        # Step 5: Hand off to user via Scrcpy (stop background watchers so they don't auto-dismiss error/login dialogs)
         if wait_for_close:
+            self.automator.stop_watchers()
             logger.info(f"⏳ Scrcpy window is active for UID {uid}. Waiting for user to close Scrcpy window...")
             self.scrcpy_mgr.wait_for_scrcpy_close(port, proc=proc)
             logger.info(f"⏹ Scrcpy window closed for UID {uid}.")

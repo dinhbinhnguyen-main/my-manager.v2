@@ -79,6 +79,7 @@ htmlcov/
 *.tar.gz
 run-appimage.sh
 /data/dumps/
+/data/trust/
 /tests/dumps
 
 # Tauri Desktop & Frontend (Node.js / Vite / Rust)

@@ -335,6 +335,5 @@ class TestFBLoginAction(unittest.TestCase):
         mock_pwd.set_text.assert_called_once_with("pwd")
 
 
-
 if __name__ == "__main__":
     unittest.main()

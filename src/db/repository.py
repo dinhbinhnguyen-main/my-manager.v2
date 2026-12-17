@@ -145,6 +145,14 @@ class AccountRepository:
             )
 
     @staticmethod
+    def unbind_container(uid: str):
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "UPDATE accounts SET container_id = NULL, device_profile_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE uid = ?",
+                (uid,),
+            )
+
+    @staticmethod
     def get_by_id_or_uid(target: str) -> Optional[Account]:
         with get_db_cursor() as cursor:
             if str(target).isdigit():
@@ -387,6 +395,12 @@ class DeviceProfileRepository:
             return None
 
     @staticmethod
+    def delete(profile_id: str) -> bool:
+        if not profile_id:
+            return False
+        with get_db_cursor() as cursor:
+            cursor.execute("DELETE FROM device_profiles WHERE id = ?", (profile_id,))
+            return cursor.rowcount > 0
     def list_all() -> List[DeviceProfile]:
         with get_db_cursor() as cursor:
             cursor.execute("SELECT * FROM device_profiles")
@@ -427,17 +441,6 @@ class DeviceProfileRepository:
                 cleaned = {k: v for k, v in dict(row).items() if v is not None}
                 return DeviceProfile(**cleaned)
             return None
-
-    @staticmethod
-    def list_all() -> List[DeviceProfile]:
-        with get_db_cursor() as cursor:
-            cursor.execute("SELECT * FROM device_profiles")
-            results: List[DeviceProfile] = []
-            for row in cursor.fetchall():
-                cleaned = {k: v for k, v in dict(row).items() if v is not None}
-                results.append(DeviceProfile(**cleaned))
-            return results
-
 
 class ProxyRepository:
     @staticmethod

@@ -88,6 +88,10 @@ class ContainerProxyConfigurator:
                 "iptables -A MM_PROXY_GUARD -p tcp -d 1.1.1.1 --dport 53 -j ACCEPT; "
                 "iptables -A MM_PROXY_GUARD -p udp -d 1.0.0.1 --dport 53 -j ACCEPT; "
                 "iptables -A MM_PROXY_GUARD -p tcp -d 1.0.0.1 --dport 53 -j ACCEPT; "
+                "iptables -A MM_PROXY_GUARD -p udp -d 8.8.8.8 --dport 53 -j ACCEPT; "
+                "iptables -A MM_PROXY_GUARD -p tcp -d 8.8.8.8 --dport 53 -j ACCEPT; "
+                "iptables -A MM_PROXY_GUARD -p udp -d 8.8.4.4 --dport 53 -j ACCEPT; "
+                "iptables -A MM_PROXY_GUARD -p tcp -d 8.8.4.4 --dport 53 -j ACCEPT; "
             )
 
         fw_script = (
@@ -401,6 +405,8 @@ class ContainerProxyConfigurator:
         logger.info(f"Setting Android Global HTTP Proxy on {self.adb_target} -> {proxy_ip}:{proxy_port}")
 
         commands = [
+            "settings delete global global_proxy_pac_url",
+            "settings delete global global_http_proxy_exclusion_list",
             f"settings put global http_proxy {proxy_ip}:{proxy_port}",
             f"settings put global global_http_proxy_host {proxy_ip}",
             f"settings put global global_http_proxy_port {proxy_port}",
@@ -427,13 +433,14 @@ class ContainerProxyConfigurator:
         return current_val == f"{proxy_ip}:{proxy_port}"
 
     def clear_proxy(self):
-        """Clears global proxy settings in Android."""
+        """Clears global proxy settings in Android without writing ':0' (which locks Android 12 ProxyTracker)."""
         logger.info(f"Clearing proxy configuration on {self.adb_target}")
         commands = [
-            "settings put global http_proxy :0",
             "settings delete global http_proxy",
             "settings delete global global_http_proxy_host",
             "settings delete global global_http_proxy_port",
+            "settings delete global global_http_proxy_exclusion_list",
+            "settings delete global global_proxy_pac_url",
             "settings delete global global_http_proxy_username",
             "settings delete global global_http_proxy_password",
         ]

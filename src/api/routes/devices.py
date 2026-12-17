@@ -95,7 +95,8 @@ def create_device(req: DeviceCreateRequest):
 
     apk_installed = False
     if req.install_apk:
-        apk_path = Path(req.apk_path) if req.apk_path else DEFAULT_FB_APK_PATH
+        from src.redroid.apk_installer import get_default_fb_apk_path
+        apk_path = Path(req.apk_path) if req.apk_path else get_default_fb_apk_path()
         if apk_path.exists():
             adb = ADBClient(port=inst.adb_port)
             if adb.connect():
@@ -105,7 +106,8 @@ def create_device(req: DeviceCreateRequest):
 
 @router.post("/install-apk")
 def install_apk_batch(req: InstallApkRequest):
-    apk_path = Path(req.apk_path) if req.apk_path else DEFAULT_FB_APK_PATH
+    from src.redroid.apk_installer import get_default_fb_apk_path
+    apk_path = Path(req.apk_path) if req.apk_path else get_default_fb_apk_path()
     if not apk_path.exists():
         raise HTTPException(status_code=404, detail=f"APK file not found: {apk_path}")
 

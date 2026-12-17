@@ -289,18 +289,19 @@ class BaseAutomator:
         deep linking (fb://feed), component launch fallback, and system popup dismissal.
         Similar to the resilient flow in FBLoginAction.
         """
-        from src.core.constants import DEFAULT_FB_APK_PATH
+        from src.redroid.apk_installer import get_default_fb_apk_path
         package = self.package_name or "com.facebook.katana"
 
         # 1. Ensure app is installed
         try:
             if not self.adb_client.is_app_installed(package):
-                if DEFAULT_FB_APK_PATH.exists():
-                    logger.info(f"Facebook app not installed on port {self.adb_port}. Installing from {DEFAULT_FB_APK_PATH}...")
-                    self.adb_client.install_apk(str(DEFAULT_FB_APK_PATH))
+                fb_apk_path = get_default_fb_apk_path()
+                if fb_apk_path.exists():
+                    logger.info(f"Facebook app not installed on port {self.adb_port}. Installing from {fb_apk_path}...")
+                    self.adb_client.install_apk(str(fb_apk_path))
                     time.sleep(3.0)
                 else:
-                    logger.warning(f"Facebook app '{package}' is not installed and APK not found at {DEFAULT_FB_APK_PATH}.")
+                    logger.warning(f"Facebook app '{package}' is not installed and APK not found at {fb_apk_path}.")
         except Exception as e:
             logger.warning(f"Error checking/installing Facebook APK on port {self.adb_port}: {e}")
 

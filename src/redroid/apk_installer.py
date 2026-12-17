@@ -7,16 +7,37 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.automation.adb_client import ADBClient
-from src.core.constants import DEFAULT_FB_APK_PATH, FB_KATANA_PACKAGE
-from src.db.repository import AccountRepository, RedroidRepository
+from src.core.constants import BASE_DIR, DEFAULT_FB_APK_PATH, DEFAULT_OUTLOOK_APK_PATH, FB_KATANA_PACKAGE
+from src.db.repository import AccountRepository, RedroidRepository, SettingRepository
 
 logger = logging.getLogger(__name__)
+
+
+def _get_apk_path_from_setting(setting_name: str, fallback: Path) -> Path:
+    """Reads an APK path from the settings table, resolving relative paths against BASE_DIR."""
+    try:
+        val = (SettingRepository.get(setting_name, "") or "").strip()
+        if val:
+            p = Path(val)
+            return p if p.is_absolute() else (BASE_DIR / p)
+    except Exception:
+        pass
+    return fallback
+
+
+def get_default_fb_apk_path() -> Path:
+    return _get_apk_path_from_setting("DEFAULT_FB_APK_PATH", DEFAULT_FB_APK_PATH)
+
+
+def get_default_outlook_apk_path() -> Path:
+    return _get_apk_path_from_setting("DEFAULT_OUTLOOK_APK_PATH", DEFAULT_OUTLOOK_APK_PATH)
 
 
 def extract_apk_package_name(apk_path: str) -> Optional[str]:
@@ -108,7 +129,7 @@ def install_facebook_apk(
     adb_client_cls: Any = ADBClient,
 ) -> None:
     """Automatically installs Facebook APK into Redroid container via ADB if not already installed."""
-    target_apk = Path(apk_path) if apk_path else DEFAULT_FB_APK_PATH
+    target_apk = Path(apk_path) if apk_path else get_default_fb_apk_path()
     client = adb_client_cls(port=adb_port)
 
     logger.info(f"Waiting for Redroid (Port {adb_port}) to finish booting before checking APK...")
@@ -129,6 +150,63 @@ def install_facebook_apk(
     client.install_apk(str(target_apk))
 
 
+def install_firefox_with_webrender(
+    container_name: str,
+    adb_port: int,
+    adb_client_cls: Any = ADBClient,
+) -> bool:
+    """Installs Firefox APK if present in data/apks, initializes its profile, and enables Software WebRender."""
+    from src.core.constants import FIREFOX_PACKAGE, get_adb_target, resolve_default_firefox_apk_path
+    from src.redroid import device_tweaks
+
+    target_apk = resolve_default_firefox_apk_path()
+    if not target_apk.exists():
+        logger.debug(f"Firefox APK not found at '{target_apk}'; skipping auto-install.")
+        return False
+
+    client = adb_client_cls(port=adb_port)
+    if not client.is_app_installed(FIREFOX_PACKAGE):
+        logger.info(f"Installing Firefox APK '{target_apk}' on port {adb_port}...")
+        if not client.install_apk(str(target_apk)):
+            logger.warning(f"Failed to install Firefox APK '{target_apk}' on port {adb_port}.")
+            return False
+
+    device_tweaks.ensure_app_permissions(container_name, package_name=FIREFOX_PACKAGE)
+
+    # Launch Firefox briefly if *.default* profile does not exist yet so user.js can be written immediately
+    check_cmd = [
+        "docker",
+        "exec",
+        "-u",
+        "0",
+        container_name,
+        "sh",
+        "-c",
+        "ls -d /data/data/org.mozilla.firefox/files/mozilla/*.default* 2>/dev/null",
+    ]
+    res = subprocess.run(check_cmd, capture_output=True, text=True)
+    if res.returncode != 0 or not res.stdout.strip():
+        adb_target = get_adb_target(adb_port)
+        subprocess.run(
+            ["adb", "-s", adb_target, "shell", f"am start -n {FIREFOX_PACKAGE}/.App"],
+            capture_output=True,
+            timeout=10,
+        )
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            chk = subprocess.run(check_cmd, capture_output=True, text=True)
+            if chk.returncode == 0 and chk.stdout.strip():
+                break
+            time.sleep(1.0)
+        subprocess.run(
+            ["adb", "-s", adb_target, "shell", f"am force-stop {FIREFOX_PACKAGE}"],
+            capture_output=True,
+            timeout=5,
+        )
+
+    return device_tweaks.configure_firefox_software_webrender(container_name)
+
+
 def install_apk_status(
     manager: Any,
     target: str,
@@ -137,6 +215,7 @@ def install_apk_status(
     use_proxy: bool = False,
     stop_after: bool = True,
     max_concurrent: int = 4,
+    force: bool = False,
     adb_client_cls: Any = ADBClient,
 ) -> str:
     """Installs an APK onto a Redroid container and returns 'created' | 'installed' | 'skipped' | 'failed'."""
@@ -216,6 +295,7 @@ def install_apk_status(
                 use_proxy=use_proxy,
                 max_concurrent=max_concurrent,
                 offline_only=(not use_proxy),
+                ensure_fb_installed=False,
             )
 
         client = adb_client_cls(port=adb_port)
@@ -223,13 +303,20 @@ def install_apk_status(
             logger.warning(f"Redroid container on port {adb_port} did not boot in time.")
             return "failed"
 
-        if pkg_name and client.is_app_installed(pkg_name):
-            logger.info(f"Package '{pkg_name}' already installed on '{c_name}'. Skipping.")
+        already_installed = bool(pkg_name and client.is_app_installed(pkg_name))
+        if already_installed and not force:
+            logger.info(f"Package '{pkg_name}' already installed on '{c_name}'. Skipping (pass --force to reinstall/upgrade).")
             manager.ensure_app_permissions(c_name, package_name=pkg_name)
             return "skipped"
 
-        logger.info(f"Installing APK '{target_apk}' on ADB port {adb_port}...")
-        if client.install_apk(str(target_apk)):
+        if force and already_installed and pkg_name:
+            logger.info(f"Force reinstall: uninstalling existing '{pkg_name}' on '{c_name}' before installing '{target_apk}'...")
+            subprocess.run(["adb", "-s", client.target, "uninstall", pkg_name], capture_output=True, text=True, timeout=30)
+
+        logger.info(f"Installing APK '{target_apk}' on ADB port {adb_port} (force={force})...")
+        installed_ok = client.install_apk(str(target_apk))
+
+        if installed_ok:
             if pkg_name:
                 manager.ensure_app_permissions(c_name, package_name=pkg_name)
             return "installed"
@@ -249,6 +336,7 @@ def install_apk_batch(
     max_workers: int = 4,
     use_proxy: bool = False,
     stop_after: bool = True,
+    force: bool = False,
 ) -> Dict[str, str]:
     """Installs an APK onto multiple Redroid containers in parallel."""
     if not targets:
@@ -265,6 +353,7 @@ def install_apk_batch(
                 use_proxy=use_proxy,
                 stop_after=stop_after,
                 max_concurrent=max_workers,
+                force=force,
             )
             return tgt, status
         except Exception as e:

@@ -97,11 +97,13 @@ def update_account(uid: str, req: AccountUpdateRequest):
     if not existing:
         raise HTTPException(status_code=404, detail=f"Account {uid} not found")
     data = existing.model_dump()
+    nullable_fields = {"username", "two_fa", "email", "email_password", "note"}
     for k, v in req.model_dump(exclude_unset=True).items():
-        if v is not None:
+        if v is not None or k in nullable_fields:
             data[k] = v
-    updated = AccountRepository.add(Account(**data))
-    return updated.model_dump(mode="json")
+    AccountRepository.add(Account(**data))
+    refreshed = AccountRepository.get_by_uid(uid)
+    return (refreshed or Account(**data)).model_dump(mode="json")
 
 
 @router.delete("/{uid}")

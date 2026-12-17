@@ -133,6 +133,10 @@ class DeviceProfile(BaseModel):
             "ro.board.platform": self.board,
             "ro.serialno": self.serial,
             "ro.boot.serialno": self.serial,
+            "ro.bootloader": incremental,
+            "ro.boot.bootloader": incremental,
+            "ro.build.characteristics": "nosdcard",
+            "ro.radio.noril": "no",
             # Build Signature (scrub userdebug / test-keys / redroid builder)
             "ro.build.fingerprint": self.fingerprint,
             "ro.build.id": build_id,
@@ -156,15 +160,15 @@ class DeviceProfile(BaseModel):
             "gsm.operator.iso-country": self.sim_country_iso,
         }
 
-        # Treble Partitions (system, vendor, odm, product, system_ext, bootimage)
-        for part in ("system", "vendor", "odm", "product", "system_ext"):
+        # Treble Partitions (including Android 12+ *_dlkm partitions that otherwise leak 'redroid' / 'test-keys')
+        for part in ("system", "vendor", "odm", "product", "system_ext", "vendor_dlkm", "system_dlkm", "odm_dlkm"):
             props[f"ro.product.{part}.brand"] = self.brand
             props[f"ro.product.{part}.manufacturer"] = self.manufacturer
             props[f"ro.product.{part}.model"] = self.model
             props[f"ro.product.{part}.name"] = self.product
             props[f"ro.product.{part}.device"] = self.device
 
-        for part in ("system", "vendor", "odm", "product", "system_ext", "bootimage"):
+        for part in ("system", "vendor", "odm", "product", "system_ext", "bootimage", "vendor_dlkm", "system_dlkm", "odm_dlkm"):
             props[f"ro.{part}.build.fingerprint"] = self.fingerprint
             props[f"ro.{part}.build.id"] = build_id
             props[f"ro.{part}.build.tags"] = "release-keys"
@@ -253,8 +257,10 @@ def normalize_persisted_profile(
     updates: Dict[str, object] = {}
 
     fp_ver = extract_android_version(profile.fingerprint)
-    if fp_ver != target_ver:
-        pool = get_templates_for_android_version(android_version=target_ver, brand=profile.brand)
+    is_google = (profile.brand or "").strip().lower() == "google"
+    if fp_ver != target_ver or is_google:
+        requested_brand = None if is_google else profile.brand
+        pool = get_templates_for_android_version(android_version=target_ver, brand=requested_brand)
         tmpl = random.choice(pool)
         updates.update({
             "brand": tmpl["brand"],

@@ -33,6 +33,7 @@ from src.core.constants import (
     DEFAULT_FB_APK_PATH,
     FB_KATANA_PACKAGE,
     DATA_DIR,
+    TRUST_KEYBOX_PATH,
     get_adb_host,
     get_adb_target,
 )
@@ -348,6 +349,9 @@ class RedroidManager:
         cmd_args.append(f"androidboot.redroid_height={device_profile.height}")
         cmd_args.append(f"androidboot.redroid_dpi={device_profile.dpi}")
         cmd_args.append("androidboot.use_memfd=1")
+        cmd_args.append("ro.setupwizard.mode=DISABLED")
+        cmd_args.append("ro.kernel.qemu=0")
+        cmd_args.append("ro.boot.qemu=0")
 
         fps_val = int(os.getenv("REDROID_FPS", "15"))
         cmd_args.append(f"androidboot.redroid_fps={fps_val}")
@@ -366,6 +370,8 @@ class RedroidManager:
             extra_docker_flags.extend(["--device", "/dev/dri"])
         if is_valid_hardware_mac(device_profile.mac_address):
             extra_docker_flags.extend(["--mac-address", device_profile.mac_address])
+        if TRUST_KEYBOX_PATH.is_file():
+            extra_docker_flags.extend(["-v", f"{TRUST_KEYBOX_PATH}:/data/adb/tricky_store/keybox.xml:ro"])
 
         return [
             "docker",
@@ -412,6 +418,7 @@ class RedroidManager:
                 "ro.build.type=user",
                 f"ro.product.vendor.model={profile.model}",
                 f"ro.vendor.build.fingerprint={profile.fingerprint}",
+                f"ro.vendor_dlkm.build.fingerprint={profile.fingerprint}",
                 f"androidboot.serialno={profile.serial}",
             }
             if not required.issubset(cmd_set):
@@ -545,6 +552,14 @@ class RedroidManager:
             )
             adb_client.wait_for_boot(timeout_sec=45)
 
+            # One-time bootstrap for high-trust images (Magisk modules, TrickyStore, PIF, Vector/LSPosed)
+            self._bootstrap_trust_stack(
+                container_name=container_name,
+                adb_port=adb_port,
+                proxy_formatted_url=parsed_proxy["formatted_url"] if parsed_proxy else None,
+                offline_only=offline_only,
+            )
+
             # Apply additional hardware identity props via ADB shell
             self._apply_post_boot_fingerprint(adb_port, device_profile)
 
@@ -556,9 +571,14 @@ class RedroidManager:
                         f"Proxy verification failed for new container '{container_name}' ({parsed_proxy['formatted_url']})."
                     )
 
-            # Install Facebook APK automatically
+            # Install Facebook APK & Firefox (with Software WebRender) automatically
             self._install_facebook_apk(adb_port, apk_path=apk_path)
             self.ensure_app_permissions(container_name)
+            apk_installer.install_firefox_with_webrender(
+                container_name,
+                adb_port,
+                adb_client_cls=ADBClient,
+            )
             self.hide_virtual_keyboard(container_name)
             self.disable_system_animations(container_name)
 
@@ -573,6 +593,138 @@ class RedroidManager:
                 f"Post-boot setup encountered an error for container '{container_name}': {e}"
             )
             return instance
+
+    def _bootstrap_trust_stack(
+        self,
+        container_name: str,
+        adb_port: int,
+        proxy_formatted_url: Optional[str],
+        offline_only: bool,
+    ) -> bool:
+        """Installs staged Magisk/Zygisk/TrickyStore/PIF/Vector modules once per container."""
+        try:
+            probe = subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    "-u",
+                    "0",
+                    container_name,
+                    "sh",
+                    "-c",
+                    "[ -d /system/etc/redroid_trust_modules ] && [ ! -f /data/adb/.mm_trust_bootstrapped ] && echo NEEDS_BOOTSTRAP || echo SKIP",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if "NEEDS_BOOTSTRAP" not in (probe.stdout or ""):
+                return False
+
+            logger.info(f"[{container_name}] Bootstrapping high-trust Magisk/Zygisk/TrickyStore stack...")
+            spoof_provider = "0" if TRUST_KEYBOX_PATH.is_file() else "1"
+            adb_pub_path = Path.home() / ".android" / "adbkey.pub"
+            adb_pub_key = ""
+            if adb_pub_path.is_file():
+                adb_pub_key = adb_pub_path.read_text(encoding="utf-8", errors="ignore").strip()
+
+            adb_key_sh = ""
+            if adb_pub_key:
+                adb_key_sh = f"""
+mkdir -p /data/misc/adb
+chown 1000:2000 /data/misc/adb
+chmod 0770 /data/misc/adb
+cat << 'ADBEOF' > /data/misc/adb/adb_keys
+{adb_pub_key}
+ADBEOF
+chown 1000:2000 /data/misc/adb/adb_keys
+chmod 0640 /data/misc/adb/adb_keys
+"""
+
+            bootstrap_sh = f"""
+set -e
+{adb_key_sh}
+MAGISK_BIN=/sbin/magisk
+[ -x "$MAGISK_BIN" ] || MAGISK_BIN=/system/etc/init/magisk/magisk
+for mod in /system/etc/redroid_trust_modules/*.zip; do
+  [ -f "$mod" ] && "$MAGISK_BIN" --install-module "$mod" || true
+done
+"$MAGISK_BIN" --sqlite "REPLACE INTO settings (key, value) VALUES('zygisk', 0);" || true
+
+mkdir -p /data/adb/tricky_store
+cat << 'EOF' > /data/adb/tricky_store/target.txt
+com.google.android.gms!
+com.android.vending!
+com.facebook.katana!
+com.facebook.lite!
+com.android.chrome!
+EOF
+chmod 0644 /data/adb/tricky_store/target.txt
+
+if [ -d /data/adb/modules_update/playintegrityfix ] || [ -d /data/adb/modules/playintegrityfix ]; then
+  PIF_DIR=/data/adb/modules_update/playintegrityfix
+  [ -d "$PIF_DIR" ] || PIF_DIR=/data/adb/modules/playintegrityfix
+  cat << 'PIFEOF' > "$PIF_DIR/custom.pif.prop"
+MANUFACTURER=Google
+MODEL=Pixel 8 Pro
+FINGERPRINT=google/husky_beta/husky:14/AP31.240617.015/12207491:user/release-keys
+PRODUCT=husky_beta
+DEVICE=husky
+SECURITY_PATCH=2024-08-05
+DEVICE_INITIAL_SDK_INT=34
+spoofBuild=1
+spoofProps=1
+spoofProvider={spoof_provider}
+spoofSignature=0
+spoofVendingFinger=0
+spoofVendingSdk=0
+PIFEOF
+  chmod 0644 "$PIF_DIR/custom.pif.prop"
+fi
+
+if [ -f /system/etc/redroid_trust_modules/sensor-disabler-v3.0.2.apk ]; then
+  pm install -r /system/etc/redroid_trust_modules/sensor-disabler-v3.0.2.apk >/dev/null 2>&1 || true
+fi
+
+touch /data/adb/.mm_trust_bootstrapped
+"""
+            res = subprocess.run(
+                ["docker", "exec", "-u", "0", container_name, "sh", "-c", bootstrap_sh],
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            if res.returncode != 0:
+                logger.warning(f"[{container_name}] Trust bootstrap script exited {res.returncode}: {res.stderr.strip()}")
+
+            logger.info(f"[{container_name}] Restarting container to activate ReZygisk/TrickyStore/PIF/Vector...")
+            subprocess.run(["docker", "restart", container_name], capture_output=True, timeout=45)
+            self._apply_zero_second_firewall_or_fail(
+                container_name=container_name,
+                proxy_formatted_url=proxy_formatted_url,
+                offline_only=offline_only,
+            )
+            ADBClient(port=adb_port).wait_for_boot(timeout_sec=45)
+            time.sleep(3.0)
+
+            # Enable Sensor Disabler in Vector (LSPosed) CLI if available
+            vector_sh = """
+if [ -x /data/adb/modules/zygisk_vector/cli ]; then
+  /data/adb/modules/zygisk_vector/cli modules set com.mrchandler.disableprox enable >/dev/null 2>&1 || true
+  /data/adb/modules/zygisk_vector/cli scope set com.mrchandler.disableprox com.facebook.katana/0 com.facebook.lite/0 >/dev/null 2>&1 || true
+fi
+"""
+            subprocess.run(
+                ["docker", "exec", "-u", "0", container_name, "sh", "-c", vector_sh],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            logger.info(f"[{container_name}] High-trust stack bootstrap complete.")
+            return True
+        except Exception as e:
+            logger.warning(f"[{container_name}] Trust stack bootstrap failed: {e}")
+            return False
 
     def _apply_post_boot_fingerprint(self, adb_port: int, profile: DeviceProfile):
         """Connects via ADB and applies Android ID, MAC, and device settings."""
@@ -605,6 +757,7 @@ class RedroidManager:
         use_proxy: bool = False,
         stop_after: bool = True,
         max_concurrent: int = 4,
+        force: bool = False,
     ) -> str:
         return apk_installer.install_apk_status(
             self,
@@ -614,6 +767,7 @@ class RedroidManager:
             use_proxy=use_proxy,
             stop_after=stop_after,
             max_concurrent=max_concurrent,
+            force=force,
             adb_client_cls=ADBClient,
         )
 
@@ -625,6 +779,7 @@ class RedroidManager:
         use_proxy: bool = False,
         stop_after: bool = True,
         max_concurrent: int = 4,
+        force: bool = False,
     ) -> bool:
         status = self.install_apk_status(
             target,
@@ -633,6 +788,7 @@ class RedroidManager:
             use_proxy=use_proxy,
             stop_after=stop_after,
             max_concurrent=max_concurrent,
+            force=force,
         )
         return status in ("created", "installed", "skipped")
 
@@ -643,6 +799,7 @@ class RedroidManager:
         max_workers: int = 4,
         use_proxy: bool = False,
         stop_after: bool = True,
+        force: bool = False,
     ) -> Dict[str, str]:
         return apk_installer.install_apk_batch(
             self,
@@ -651,6 +808,7 @@ class RedroidManager:
             max_workers=max_workers,
             use_proxy=use_proxy,
             stop_after=stop_after,
+            force=force,
         )
 
     def resolve_target(self, target: str) -> Tuple[str, Optional[str]]:
@@ -694,7 +852,14 @@ class RedroidManager:
                         c_name,
                         "sh",
                         "-c",
-                        f"am force-stop {FB_KATANA_PACKAGE} 2>/dev/null || true; settings put global http_proxy :0 2>/dev/null || true",
+                        (
+                            f"am force-stop {FB_KATANA_PACKAGE} 2>/dev/null || true; "
+                            "settings delete global http_proxy 2>/dev/null || true; "
+                            "settings delete global global_http_proxy_host 2>/dev/null || true; "
+                            "settings delete global global_http_proxy_port 2>/dev/null || true; "
+                            "settings delete global global_http_proxy_exclusion_list 2>/dev/null || true; "
+                            "settings delete global global_proxy_pac_url 2>/dev/null || true"
+                        ),
                     ],
                     capture_output=True,
                     timeout=4,
@@ -828,6 +993,7 @@ class RedroidManager:
         offline_only: bool = False,
         cancel_event: Optional[threading.Event] = None,
         existing_proxy: Optional[Proxy] = None,
+        ensure_fb_installed: bool = True,
     ):
         """
         Starts an existing Redroid container with:
@@ -987,21 +1153,18 @@ class RedroidManager:
                 f"Waiting for container '{c_name}' (Port {inst.adb_port}) to finish booting..."
             )
             adb_client.wait_for_boot(timeout_sec=30)
+            if ensure_fb_installed and not adb_client.is_app_installed(FB_KATANA_PACKAGE):
+                logger.info(
+                    f"Facebook app '{FB_KATANA_PACKAGE}' not installed on '{c_name}'. Installing default APK (keeping container running)..."
+                )
+                self._install_facebook_apk(inst.adb_port)
             subprocess.run(
                 ["adb", "-s", get_adb_target(inst.adb_port), "shell", f"am force-stop {FB_KATANA_PACKAGE}"],
                 capture_output=True,
                 timeout=5,
             )
 
-        # Ensure correct app sandbox permissions for Facebook app
-        self.ensure_app_permissions(c_name)
-        self.hide_virtual_keyboard(c_name)
-        self.disable_system_animations(c_name)
-
-        if acc_uid and inst and inst.adb_port and persisted_dp:
-            device_tweaks.apply_post_boot_fingerprint(inst.adb_port, persisted_dp)
-
-        # Configure Android global HTTP proxy (or clear if offline_only)
+        # Configure Android global HTTP proxy FIRST (or clear if offline_only) before waking/resetting apps
         self._apply_proxy_for_container(
             c_name,
             acc_uid,
@@ -1010,6 +1173,23 @@ class RedroidManager:
             use_proxy=use_proxy,
             offline_only=offline_only,
         )
+
+        # Ensure correct app sandbox permissions for Facebook app
+        self.ensure_app_permissions(c_name)
+        self.hide_virtual_keyboard(c_name)
+        self.disable_system_animations(c_name)
+        device_tweaks.configure_firefox_software_webrender(c_name)
+
+        if acc_uid and inst and inst.adb_port and persisted_dp:
+            device_tweaks.apply_post_boot_fingerprint(inst.adb_port, persisted_dp)
+
+        if inst and inst.adb_port and use_proxy and not offline_only:
+            if not device_tweaks.reset_unauthenticated_fb_state(c_name, inst.adb_port):
+                subprocess.run(
+                    ["adb", "-s", get_adb_target(inst.adb_port), "shell", f"am force-stop {FB_KATANA_PACKAGE}"],
+                    capture_output=True,
+                    timeout=5,
+                )
 
         # Stabilization delay after starting container
         logger.info(

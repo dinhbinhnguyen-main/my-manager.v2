@@ -139,7 +139,7 @@ class ADBClient:
         p = Path(apk_path)
         if p.suffix.lower() not in self.BUNDLE_EXTENSIONS:
             res = subprocess.run(
-                ["adb", "-s", self.target, "install", "-r", "-g", apk_path],
+                ["adb", "-s", self.target, "install", "-r", "-g", "-i", "com.android.vending", apk_path],
                 capture_output=True, text=True
             )
             if "Success" in res.stdout:
@@ -172,7 +172,7 @@ class ADBClient:
                 f"Installing {len(selected_apks)}/{len(extracted_apks)} bundle APK(s) "
                 f"for ABI {device_abilist} on {self.target}..."
             )
-            cmd = ["adb", "-s", self.target, "install-multiple", "-r", "-g", *[str(a) for a in selected_apks]]
+            cmd = ["adb", "-s", self.target, "install-multiple", "-r", "-g", "-i", "com.android.vending", *[str(a) for a in selected_apks]]
             res = subprocess.run(cmd, capture_output=True, text=True)
             if "Success" in res.stdout:
                 logger.info(f"Bundle APK installed successfully on {self.target}")

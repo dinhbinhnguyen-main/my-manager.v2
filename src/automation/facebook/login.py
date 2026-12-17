@@ -596,18 +596,34 @@ class FBLoginAction:
         )
         return success
 
-    def execute(self, deeplink: str = "fb://feed", apk_path: Optional[str] = None) -> bool:
+    def execute(
+        self,
+        deeplink: str = "fb://feed",
+        apk_path: Optional[str] = None,
+        stop_after_login_click: bool = False,
+    ) -> bool:
         """
         Executes full FB Login flow with 2FA support and order-independent post-login handling.
+        When `stop_after_login_click=True`, returns immediately after clicking the Log In button
+        so a human operator can complete 2FA/CAPTCHAs manually via scrcpy.
         """
         try:
-            return self._execute_flow(deeplink=deeplink, apk_path=apk_path)
+            return self._execute_flow(
+                deeplink=deeplink,
+                apk_path=apk_path,
+                stop_after_login_click=stop_after_login_click,
+            )
         except Exception as e:
             logger.exception(f"Unexpected exception during login flow for UID {self.account.uid}: {e}")
             self._dump_ui(tag=f"login_exception_{self.account.uid}")
             return self._record_result(False, AccountStatus.ERROR, f"Unexpected exception: {e}")
 
-    def _execute_flow(self, deeplink: str = "fb://feed", apk_path: Optional[str] = None) -> bool:
+    def _execute_flow(
+        self,
+        deeplink: str = "fb://feed",
+        apk_path: Optional[str] = None,
+        stop_after_login_click: bool = False,
+    ) -> bool:
         logger.info(f"Starting login flow for account UID {self.account.uid}...")
 
         # ---------------------------------------------------------------------
@@ -631,7 +647,8 @@ class FBLoginAction:
         # ---------------------------------------------------------------------
         package_name = self.automator.package_name or "com.facebook.katana"
         if not self.automator.adb_client.is_app_installed(package_name):
-            target_apk = Path(apk_path) if apk_path else DEFAULT_FB_APK_PATH
+            from src.redroid.apk_installer import get_default_fb_apk_path
+            target_apk = Path(apk_path) if apk_path else get_default_fb_apk_path()
             logger.info(f"[Step 0.1] Facebook application ('{package_name}') is NOT installed. Installing from {target_apk}...")
             if not target_apk.exists():
                 logger.error(f"[Step 0.1] APK file not found at {target_apk}!")
@@ -844,7 +861,15 @@ class FBLoginAction:
                 self._dump_ui(tag=f"missing_login_btn_{self.account.uid}")
                 return self._record_result(False, AccountStatus.ERROR, f"Could not find Log In button for UID {self.account.uid}")
 
+            if stop_after_login_click:
+                logger.info(f"[Step 2] stop_after_login_click=True: handing over UID {self.account.uid} to manual scrcpy session.")
+                return True
+
             self.automator.smart_sleep(4.0, 6.0)
+
+        if stop_after_login_click:
+            logger.info(f"[Step 2] stop_after_login_click=True: login form already submitted/bypassed for UID {self.account.uid}.")
+            return True
 
         # ---------------------------------------------------------------------
         # 3. @tests/dumps/02_two_fa: MANDATORY!

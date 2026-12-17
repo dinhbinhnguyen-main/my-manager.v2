@@ -107,10 +107,13 @@ def install_apk_cmd(
     target: Optional[str] = typer.Argument(None, help="Target container (FB UID, Container ID, Name, ADB Port, or 'all')"),
     uids: Optional[str] = typer.Option(None, "--uids", "-u", help="Comma-separated list of account UIDs to install APK for"),
     install_all: bool = typer.Option(False, "--all", help="Install APK on ALL managed accounts/containers in database"),
-    apk: str = typer.Option(..., "--apk", "-a", help="Path to APK file on PC host to install"),
+    apk: Optional[str] = typer.Option(None, "--apk", "-a", help="Path to APK file on PC host to install (default: DEFAULT_FB_APK_PATH from settings)"),
     threads: int = typer.Option(4, "--threads", "-t", help="Max concurrent threads for APK installation (default: 4)"),
+    force: bool = typer.Option(False, "--force", "-f", help="Force reinstall/upgrade even if package is already installed"),
 ):
     """Install an APK file onto single or multiple Redroid containers (uses default direct IP without proxy, max 4 threads, closes containers after install)."""
+    from src.redroid.apk_installer import get_default_fb_apk_path
+    apk = apk or str(get_default_fb_apk_path())
     target_uids = []
     if install_all or target == "all":
         # 1. First prioritize all accounts registered in database
@@ -138,7 +141,7 @@ def install_apk_cmd(
         tgt = target_uids[0]
         console.print(f"[cyan]Checking account & container '{tgt}' for APK '{apk}' (default IP / no proxy, auto-close after install)...[/cyan]")
         try:
-            status = manager.install_apk_status(tgt, apk, auto_start=True, use_proxy=False, stop_after=True, max_concurrent=threads)
+            status = manager.install_apk_status(tgt, apk, auto_start=True, use_proxy=False, stop_after=True, max_concurrent=threads, force=force)
             if status == "created":
                 console.print(f"[bold green]✔ Created Redroid container, installed APK '{apk}', and closed container for '{tgt}'![/bold green]")
             elif status == "installed":
@@ -151,7 +154,7 @@ def install_apk_cmd(
             console.print(f"[bold red]Error installing APK: {e}[/bold red]")
     else:
         console.print(f"[bold cyan]Installing APK '{apk}' on {len(target_uids)} target(s) with max {threads} threads (default IP / no proxy, auto-close after install)...[/bold cyan]")
-        results = manager.install_apk_batch(target_uids, apk_path=apk, max_workers=threads, use_proxy=False, stop_after=True)
+        results = manager.install_apk_batch(target_uids, apk_path=apk, max_workers=threads, use_proxy=False, stop_after=True, force=force)
 
         table = Table(title=f"Batch APK Installation Results ({apk})", show_lines=True)
         table.add_column("Account UID / Target", style="cyan")
@@ -381,7 +384,7 @@ def scrcpy_cmd(
             c_name, acc_uid = manager.resolve_target(tgt)
             inst = RedroidRepository.get_by_identifier(tgt)
             port_str = str(inst.adb_port) if inst else (tgt if tgt.isdigit() and len(tgt) <= 5 else "-")
-            ok = scrcpy_mgr.show_virtual_keyboard(tgt)
+            ok = scrcpy_mgr.hide_virtual_keyboard(tgt)
             status_str = "[bold green]✔ ENABLED[/bold green]" if ok else "[bold red]✖ FAILED[/bold red]"
             table.add_row(c_name or tgt, port_str, acc_uid or (inst.account_uid if inst else "-") or "-", status_str)
 
@@ -448,11 +451,11 @@ def scrcpy_cmd(
 
         adb_port = inst.adb_port if inst else (int(resolved_target) if resolved_target and resolved_target.isdigit() and len(resolved_target) <= 5 else None)
         if adb_port:
-            # Ensure virtual keyboard is hidden for target
+            # Ensure virtual keyboard is hidden for scrcpy target
             scrcpy_mgr.hide_virtual_keyboard(adb_port)
             title = f"Redroid [UID: {inst.account_uid if inst else resolved_target}] (Port: {adb_port})"
             if scrcpy_mgr.open_scrcpy(adb_port, window_title=title):
-                console.print(f"[bold green]Successfully opened scrcpy for target '{resolved_target}' (Port {adb_port}) [Virtual keyboard: DISABLED].[/bold green]")
+                console.print(f"[bold green]Successfully opened scrcpy for target '{resolved_target}' (Port {adb_port}) [Virtual keyboard: HIDDEN].[/bold green]")
             return
         elif resolved_target and open_win:
             console.print(f"[bold red]Could not resolve container for target '{resolved_target}'.[/bold red]")

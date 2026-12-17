@@ -209,3 +209,25 @@ def test_container_needs_recreate_detects_legacy_cmd_and_handles_empty_stopped_m
         assert mgr._container_needs_recreate("redroid_fb_new", dp) is False
 
 
+def test_stop_instance_and_clear_proxy_never_write_colon_zero():
+    mgr = RedroidManager()
+    executed_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        executed_cmds.append(" ".join(str(c) for c in cmd))
+        return MagicMock(returncode=0, stdout="running\n", stderr="")
+
+    with patch("src.redroid.manager.subprocess.run", side_effect=fake_run), \
+         patch("src.redroid.manager.RedroidRepository.update_status"), \
+         patch("src.redroid.manager.ProxyService.release_proxy"):
+        mgr.stop_instance("61593617848358")
+
+    with patch("src.redroid.proxy_configurator.subprocess.run", side_effect=fake_run):
+        ContainerProxyConfigurator("127.0.0.1:6586").clear_proxy()
+
+    joined = "\n".join(executed_cmds)
+    assert ":0" not in joined
+    assert "settings delete global http_proxy" in joined
+
+
+

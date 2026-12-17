@@ -844,4 +844,6 @@ def get_templates_for_android_version(
         brand_pool = [t for t in ver_pool if str(t.get("brand", "")).strip().lower() == brand_l]
         if brand_pool:
             return brand_pool
-    return ver_pool
+    # Avoid Google Pixel templates on GMS-less Redroid containers unless explicitly requested
+    non_google_pool = [t for t in ver_pool if str(t.get("brand", "")).strip().lower() != "google"]
+    return non_google_pool or ver_pool

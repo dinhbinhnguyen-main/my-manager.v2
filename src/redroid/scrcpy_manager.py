@@ -123,7 +123,7 @@ class ScrcpyManager:
         if force_reopen and pids:
             self.close_scrcpy(adb_port)
 
-        # Ensure virtual keyboard is disabled
+        # Ensure virtual keyboard is hidden when launching scrcpy
         self.hide_virtual_keyboard(adb_port)
 
         adb_target = get_adb_target(adb_port)
@@ -411,9 +411,10 @@ class ScrcpyManager:
                 port = inst.adb_port
 
                 if is_running:
-                    # Automatically ensure virtual keyboard is hidden for running container (once per run)
+                    # Automatically hide virtual keyboard for scrcpy session
                     if inst.container_name not in self._keyboard_hidden_targets:
                         self.hide_virtual_keyboard(inst.container_name)
+                        self._keyboard_hidden_targets.add(inst.container_name)
 
                     target_bounds = target_layouts.get(port)
                     title = f"Redroid [UID: {inst.account_uid or 'Unknown'}] (Port: {port})"

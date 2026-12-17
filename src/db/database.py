@@ -5,7 +5,7 @@ import logging
 import platform
 import sqlite3
 from contextlib import contextmanager
-from src.core.constants import DB_PATH, DATA_DIR, DEFAULT_WATERMARK_LOGO
+from src.core.constants import DB_PATH, DATA_DIR, DEFAULT_FB_APK_PATH, DEFAULT_OUTLOOK_APK_PATH, DEFAULT_WATERMARK_LOGO
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +247,8 @@ def init_db(force: bool = False):
             ("dedup_same_property_per_account_days", "14"),
             ("prioritize_least_posted_properties", "true"),
             ("container", default_containers_path),
+            ("DEFAULT_FB_APK_PATH", str(DEFAULT_FB_APK_PATH)),
+            ("DEFAULT_OUTLOOK_APK_PATH", str(DEFAULT_OUTLOOK_APK_PATH)),
         ]
         for name, default_val in default_settings:
             cursor.execute(
