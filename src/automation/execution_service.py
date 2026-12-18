@@ -7,6 +7,7 @@ import re
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 import requests
@@ -25,6 +26,7 @@ from src.automation.session_runner import (
 from src.core.constants import FB_KATANA_PACKAGE, MAX_CONCURRENT_REDROID_CONTAINERS, get_adb_target
 from src.core.models import Account
 from src.db.repository import AccountRepository, ProxyRepository, RedroidRepository
+from src.diagnostics.ui_dumper import dump_bot_view
 from src.redroid.manager import RedroidManager
 from src.redroid.proxy_configurator import ContainerProxyConfigurator
 from src.redroid.scrcpy_manager import ScrcpyManager
@@ -217,6 +219,23 @@ def run_account_action(
         if is_cancelled(cancel_event):
             cancelled = True
             return {"uid": uid, "action": action, "success": False, "cancelled": True, "error": "Cancelled before action dispatch"}
+
+        pre_action_dump_dir = params.get("pre_action_dump_dir")
+        if pre_action_dump_dir:
+            _emit(on_progress, {"uid": uid, "stage": "pre_action_dump", "message": f"Launching Facebook & dumping UI for {uid}..."})
+            automator.launch(deeplink="fb://feed")
+            if automator._get_foreground_package() != automator.package_name:
+                automator.ensure_foreground()
+            if automator._get_foreground_package() == automator.package_name:
+                dump_bot_view(
+                    automator,
+                    output_dir=Path(pre_action_dump_dir),
+                    account_uid=uid,
+                    step_name=f"pre_{action_clean}",
+                    mirror_to_latest=False,
+                )
+            else:
+                logger.warning(f"Facebook app is not in foreground for {uid}; skipping pre-action UI dump.")
 
         _emit(on_progress, {"uid": uid, "stage": "running_action", "message": f"Running '{action}' on {uid}..."})
         res = bool(FBActionRouter.dispatch(automator, acc, action_name=action, params=params))

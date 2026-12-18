@@ -27,7 +27,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from src.core.constants import MAX_CONCURRENT_REDROID_CONTAINERS
+from src.core.constants import BASE_DIR, MAX_CONCURRENT_REDROID_CONTAINERS
 from src.core.models import Account
 from src.db.repository import AccountRepository, ProxyRepository, SettingRepository, recover_orphan_resources
 
@@ -275,6 +275,7 @@ def execute_daily_rotation(
                 "transaction_type": acc.transaction_type or "rental",
                 "use_ai": use_ai,
                 "use_v1_product": True,
+                "pre_action_dump_dir": str(BASE_DIR / "tests" / "daily_dumpts" / str(acc.uid)),
             }
             if property_id:
                 params["property_id"] = property_id
@@ -286,7 +287,13 @@ def execute_daily_rotation(
                 (
                     acc.uid,
                     "scroll_feed",
-                    {"max_swipes": scroll_feed_swipes, "min_delay": 3.0, "max_delay": 8.0, "max_likes": 1},
+                    {
+                        "max_swipes": scroll_feed_swipes,
+                        "min_delay": 3.0,
+                        "max_delay": 8.0,
+                        "max_likes": 1,
+                        "pre_action_dump_dir": str(BASE_DIR / "tests" / "daily_dumpts" / str(acc.uid)),
+                    },
                 )
             )
 

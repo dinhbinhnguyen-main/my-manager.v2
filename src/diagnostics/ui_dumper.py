@@ -169,8 +169,14 @@ def parse_hierarchy_node(node: ET.Element, depth: int = 0) -> List[Dict[str, Any
     return elements
 
 
-def dump_error_view(bot: Any, account_uid: Optional[str] = None, step_name: str = "unknown_step") -> None:
-    """Dumps UI hierarchy (XML, JSON, Screenshot) to data/dumps/errors/ and mirrors to data/dumps/latest/."""
+def dump_bot_view(
+    bot: Any,
+    output_dir: Path,
+    account_uid: Optional[str] = None,
+    step_name: str = "step",
+    mirror_to_latest: bool = False,
+) -> bool:
+    """Dumps UI hierarchy (dumped_view.xml, dumped_view.json, dumped_screen.png) to output_dir."""
     try:
         uid = str(
             account_uid
@@ -178,21 +184,15 @@ def dump_error_view(bot: Any, account_uid: Optional[str] = None, step_name: str 
             or getattr(bot, "device_id", None)
             or getattr(bot, "adb_port", "device")
         )
-        safe_uid = re.sub(r"[^\w\-_\.]", "_", uid)
-        safe_step = re.sub(r"[^\w\-_\.]", "_", str(step_name))
         timestamp = time.strftime("%Y%m%d_%H%M%S")
 
-        output_dir = DUMPS_DIR / "errors" / f"{safe_uid}_{safe_step}"
+        output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        latest_dir = DUMPS_DIR / "latest"
-        latest_dir.mkdir(parents=True, exist_ok=True)
 
         log_fn = getattr(bot, "log", logger.info)
-        log_fn(f"📸 [ERROR DUMP] Missing element / error at [{step_name}]. Auto-dumping UI to {output_dir}...")
-
         if not getattr(bot, "d", None):
             log_fn("⚠️ UIAutomator2 device is not connected, cannot dump screen.")
-            return
+            return False
 
         xml_dump = bot.d.dump_hierarchy()
         xml_file = output_dir / "dumped_view.xml"
@@ -216,7 +216,7 @@ def dump_error_view(bot: Any, account_uid: Optional[str] = None, step_name: str 
                     "adb_port": getattr(bot, "adb_port", None),
                     "device_id": getattr(bot, "device_id", None),
                     "account_uid": uid,
-                    "failed_step": step_name,
+                    "step": step_name,
                     "timestamp": timestamp,
                     "current_app": app_info,
                     "total_elements": len(elements),
@@ -233,17 +233,39 @@ def dump_error_view(bot: Any, account_uid: Optional[str] = None, step_name: str 
         except Exception as se:
             log_fn(f"⚠️ Could not capture screenshot: {se}")
 
-        try:
-            shutil.copy2(xml_file, latest_dir / "dumped_view.xml")
-            shutil.copy2(json_file, latest_dir / "dumped_view.json")
-            if png_file.exists():
-                shutil.copy2(png_file, latest_dir / "dumped_screen.png")
-        except Exception:
-            pass
+        if mirror_to_latest:
+            try:
+                latest_dir = DUMPS_DIR / "latest"
+                latest_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(xml_file, latest_dir / "dumped_view.xml")
+                shutil.copy2(json_file, latest_dir / "dumped_view.json")
+                if png_file.exists():
+                    shutil.copy2(png_file, latest_dir / "dumped_screen.png")
+            except Exception:
+                pass
 
-        log_fn(f"💾 Successfully saved UI error diagnostics to: {output_dir}")
+        log_fn(f"💾 Successfully saved UI diagnostics to: {output_dir}")
+        return True
     except Exception as dump_err:
         logger.error(f"Error dumping diagnostics ({account_uid} - {step_name}): {dump_err}")
+        return False
+
+
+def dump_error_view(bot: Any, account_uid: Optional[str] = None, step_name: str = "unknown_step") -> None:
+    """Dumps UI hierarchy (XML, JSON, Screenshot) to data/dumps/errors/ and mirrors to data/dumps/latest/."""
+    uid = str(
+        account_uid
+        or getattr(bot, "account_uid", None)
+        or getattr(bot, "device_id", None)
+        or getattr(bot, "adb_port", "device")
+    )
+    safe_uid = re.sub(r"[^\w\-_\.]", "_", uid)
+    safe_step = re.sub(r"[^\w\-_\.]", "_", str(step_name))
+    output_dir = DUMPS_DIR / "errors" / f"{safe_uid}_{safe_step}"
+
+    log_fn = getattr(bot, "log", logger.info)
+    log_fn(f"📸 [ERROR DUMP] Missing element / error at [{step_name}]. Auto-dumping UI to {output_dir}...")
+    dump_bot_view(bot, output_dir=output_dir, account_uid=uid, step_name=step_name, mirror_to_latest=True)
 
 
 def dump_step_view(bot: Any, tag: str = "after_step") -> None:
