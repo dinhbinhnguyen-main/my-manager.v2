@@ -1,7 +1,6 @@
 """UI diagnostic tools (screen/XML dumping and error snapshots)."""
 
 from src.diagnostics.ui_dumper import (
-    dump_bot_view,
     dump_error_view,
     dump_screen,
     dump_step_view,
@@ -12,7 +11,6 @@ from src.diagnostics.ui_dumper import (
 )
 
 __all__ = [
-    "dump_bot_view",
     "dump_error_view",
     "dump_screen",
     "dump_step_view",
