@@ -1,0 +1,1247 @@
+{
+  "adb_port": 5628,
+  "device_id": "5628",
+  "account_uid": "61593463910552",
+  "step": "pre_single_listing",
+  "timestamp": "20261218_094819",
+  "current_app": {
+    "package": "com.facebook.katana",
+    "activity": "com.facebook.composer.activity.ComposerActivity",
+    "pid": 1804
+  },
+  "total_elements": 56,
+  "elements": [
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.android.systemui:id/status_bar_container",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,0][1080,63]",
+      "center": [
+        540,
+        31
+      ],
+      "size": [
+        1080,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/status_bar_container\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/status_bar_container\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.android.systemui:id/status_bar",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,0][1080,63]",
+      "center": [
+        540,
+        31
+      ],
+      "size": [
+        1080,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/status_bar\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/status_bar\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.android.systemui:id/status_bar_contents",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,0][1080,63]",
+      "center": [
+        540,
+        31
+      ],
+      "size": [
+        1080,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/status_bar_contents\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/status_bar_contents\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.android.systemui:id/status_bar_left_side",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[21,0][540,63]",
+      "center": [
+        280,
+        31
+      ],
+      "size": [
+        519,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/status_bar_left_side\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/status_bar_left_side\"]"
+    },
+    {
+      "class": "android.widget.TextView",
+      "short_class": "TextView",
+      "resource_id": "com.android.systemui:id/clock",
+      "text": "9:48",
+      "content_desc": "9:48",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[21,0][112,63]",
+      "center": [
+        66,
+        31
+      ],
+      "size": [
+        91,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/clock\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/clock\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.android.systemui:id/notification_icon_area",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[112,0][540,63]",
+      "center": [
+        326,
+        31
+      ],
+      "size": [
+        428,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/notification_icon_area\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/notification_icon_area\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.android.systemui:id/notification_icon_area_inner",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[112,0][540,63]",
+      "center": [
+        326,
+        31
+      ],
+      "size": [
+        428,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/notification_icon_area_inner\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/notification_icon_area_inner\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.android.systemui:id/notificationIcons",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[112,0][540,63]",
+      "center": [
+        326,
+        31
+      ],
+      "size": [
+        428,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/notificationIcons\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/notificationIcons\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.android.systemui:id/system_icon_area",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[540,0][1059,63]",
+      "center": [
+        799,
+        31
+      ],
+      "size": [
+        519,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/system_icon_area\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/system_icon_area\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.android.systemui:id/system_icons",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[540,0][1059,63]",
+      "center": [
+        799,
+        31
+      ],
+      "size": [
+        519,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/system_icons\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/system_icons\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.android.systemui:id/statusIcons",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[540,0][1039,63]",
+      "center": [
+        789,
+        31
+      ],
+      "size": [
+        499,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/statusIcons\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/statusIcons\"]"
+    },
+    {
+      "class": "android.widget.ImageView",
+      "short_class": "ImageView",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Đã ngắt kết nối Ethernet.",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[974,2][1023,60]",
+      "center": [
+        998,
+        31
+      ],
+      "size": [
+        49,
+        58
+      ],
+      "suggested_selector": "d(description=\"Đã ngắt kết nối Ethernet.\")",
+      "xpath": "//*[@content-desc=\"Đã ngắt kết nối Ethernet.\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.android.systemui:id/battery",
+      "text": "",
+      "content_desc": "53 phần trăm pin.",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[1039,0][1059,63]",
+      "center": [
+        1049,
+        31
+      ],
+      "size": [
+        20,
+        63
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/battery\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/battery\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "android:id/content",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,63][1080,1794]",
+      "center": [
+        540,
+        928
+      ],
+      "size": [
+        1080,
+        1731
+      ],
+      "suggested_selector": "d(resourceId=\"android:id/content\")",
+      "xpath": "//*[@resource-id=\"android:id/content\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,63][1080,1794]",
+      "center": [
+        540,
+        928
+      ],
+      "size": [
+        1080,
+        1731
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,63][1080,1794]",
+      "center": [
+        540,
+        928
+      ],
+      "size": [
+        1080,
+        1731
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,63][1080,1794]",
+      "center": [
+        540,
+        928
+      ],
+      "size": [
+        1080,
+        1731
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,63][1080,179]",
+      "center": [
+        540,
+        121
+      ],
+      "size": [
+        1080,
+        116
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Đóng",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[26,74][121,169]",
+      "center": [
+        73,
+        121
+      ],
+      "size": [
+        95,
+        95
+      ],
+      "suggested_selector": "d(description=\"Đóng\")",
+      "xpath": "//*[@content-desc=\"Đóng\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "",
+      "text": "Bài viết mới",
+      "content_desc": "Bài viết mới",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[421,95][659,148]",
+      "center": [
+        540,
+        121
+      ],
+      "size": [
+        238,
+        53
+      ],
+      "suggested_selector": "d(text=\"Bài viết mới\")",
+      "xpath": "//*[@text=\"Bài viết mới\"]"
+    },
+    {
+      "class": "android.widget.ScrollView",
+      "short_class": "ScrollView",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,179][1080,1611]",
+      "center": [
+        540,
+        895
+      ],
+      "size": [
+        1080,
+        1432
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,179][1080,1611]",
+      "center": [
+        540,
+        895
+      ],
+      "size": [
+        1080,
+        1432
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,179][1080,522]",
+      "center": [
+        540,
+        350
+      ],
+      "size": [
+        1080,
+        343
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,406][1080,522]",
+      "center": [
+        540,
+        464
+      ],
+      "size": [
+        1080,
+        116
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": false,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,406][1080,522]",
+      "center": [
+        540,
+        464
+      ],
+      "size": [
+        1080,
+        116
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "androidx.recyclerview.widget.RecyclerView",
+      "short_class": "RecyclerView",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": true,
+      "bounds": "[0,422][1080,506]",
+      "center": [
+        540,
+        464
+      ],
+      "size": [
+        1080,
+        84
+      ],
+      "suggested_selector": "d(className=\"androidx.recyclerview.widget.RecyclerView\")",
+      "xpath": ""
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Nhạc. 1/4. Nhấn để thêm nhạc vào bài viết của bạn",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[32,422][228,506]",
+      "center": [
+        130,
+        464
+      ],
+      "size": [
+        196,
+        84
+      ],
+      "suggested_selector": "d(description=\"Nhạc. 1/4. Nhấn để thêm nhạc vào bài viết của bạn\")",
+      "xpath": "//*[@content-desc=\"Nhạc. 1/4. Nhấn để thêm nhạc vào bài viết của bạn\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "",
+      "text": "Nhạc",
+      "content_desc": "Nhạc",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[96,444][217,484]",
+      "center": [
+        156,
+        464
+      ],
+      "size": [
+        121,
+        40
+      ],
+      "suggested_selector": "d(text=\"Nhạc\")",
+      "xpath": "//*[@text=\"Nhạc\"]"
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Mọi người. 2/4. Nhấn để nhắc đến mọi người trong bài viết của bạn",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[249,422][520,506]",
+      "center": [
+        384,
+        464
+      ],
+      "size": [
+        271,
+        84
+      ],
+      "suggested_selector": "d(description=\"Mọi người. 2/4. Nhấn để nhắc đến mọi người trong bài viết của bạn\")",
+      "xpath": "//*[@content-desc=\"Mọi người. 2/4. Nhấn để nhắc đến mọi người trong bài viết của bạn\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "",
+      "text": "Mọi người",
+      "content_desc": "Mọi người",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[313,444][509,484]",
+      "center": [
+        411,
+        464
+      ],
+      "size": [
+        196,
+        40
+      ],
+      "suggested_selector": "d(text=\"Mọi người\")",
+      "xpath": "//*[@text=\"Mọi người\"]"
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Vị trí. 3/4. Nhấn để thêm thẻ vị trí vào bài viết của bạn",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[541,422][729,506]",
+      "center": [
+        635,
+        464
+      ],
+      "size": [
+        188,
+        84
+      ],
+      "suggested_selector": "d(description=\"Vị trí. 3/4. Nhấn để thêm thẻ vị trí vào bài viết của bạn\")",
+      "xpath": "//*[@content-desc=\"Vị trí. 3/4. Nhấn để thêm thẻ vị trí vào bài viết của bạn\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "",
+      "text": "Vị trí",
+      "content_desc": "Vị trí",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[605,444][718,484]",
+      "center": [
+        661,
+        464
+      ],
+      "size": [
+        113,
+        40
+      ],
+      "suggested_selector": "d(text=\"Vị trí\")",
+      "xpath": "//*[@text=\"Vị trí\"]"
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Cảm xúc hoặc hoạt động. 4/4. Nhấn để thêm cảm xúc hoặc hoạt động vào bài viết của bạn",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[750,422][1080,506]",
+      "center": [
+        915,
+        464
+      ],
+      "size": [
+        330,
+        84
+      ],
+      "suggested_selector": "d(description=\"Cảm xúc hoặc hoạt động. 4/4. Nhấn để thêm cảm xúc hoặc hoạt động vào bài viết của bạn\")",
+      "xpath": "//*[@content-desc=\"Cảm xúc hoặc hoạt động. 4/4. Nhấn để thêm cảm xúc hoặc hoạt động vào bài viết của bạn\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "",
+      "text": "Cảm xúc/hoạt động",
+      "content_desc": "Cảm xúc/hoạt động",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[814,444][1080,484]",
+      "center": [
+        947,
+        464
+      ],
+      "size": [
+        266,
+        40
+      ],
+      "suggested_selector": "d(text=\"Cảm xúc/hoạt động\")",
+      "xpath": "//*[@text=\"Cảm xúc/hoạt động\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,522][1080,1611]",
+      "center": [
+        540,
+        1066
+      ],
+      "size": [
+        1080,
+        1089
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,522][1080,1311]",
+      "center": [
+        540,
+        916
+      ],
+      "size": [
+        1080,
+        789
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,585][1080,1279]",
+      "center": [
+        540,
+        932
+      ],
+      "size": [
+        1080,
+        694
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.widget.EditText",
+      "short_class": "EditText",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": ".. Cho thuê nhà phố An Sơn Phường 4 Đà Lạt 12 triệu\n\n.. Cho thuê nhà phố An Sơn Phường 4 Đà Lạt không gian thoáng đãng.\n.. Vị trí: Đường xe hơi tới cửa, thuận tiện đi lại gần chợ và trường học.\n.. Kết cấu: 1 tầng gồm 3 phòng ngủ và 3 phòng vệ sinh tiện nghi.\n.. Nội thất cơ bản, thích hợp ở gia đình sinh sống lâu dài.\n.. Giá thuê: 12 triệu/tháng.\n.. LH Đ. Bình: 0375 155 525 (Zalo, WhatsApp) | Telegram: @dinhbinhnguyen\n#nhachothuedalat #nhaphodalat #chothuenhadalat",
+      "content_desc": "",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,585][1080,1279]",
+      "center": [
+        540,
+        932
+      ],
+      "size": [
+        1080,
+        694
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,1611][1080,1794]",
+      "center": [
+        540,
+        1702
+      ],
+      "size": [
+        1080,
+        183
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,1611][1080,1794]",
+      "center": [
+        540,
+        1702
+      ],
+      "size": [
+        1080,
+        183
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "android.view.ViewGroup",
+      "short_class": "ViewGroup",
+      "resource_id": "com.facebook.katana:id/(name removed)",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": false,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,1646][822,1762]",
+      "center": [
+        411,
+        1704
+      ],
+      "size": [
+        822,
+        116
+      ],
+      "suggested_selector": "d(resourceId=\"com.facebook.katana:id/(name removed)\")",
+      "xpath": "//*[@resource-id=\"com.facebook.katana:id/(name removed)\"]"
+    },
+    {
+      "class": "androidx.recyclerview.widget.RecyclerView",
+      "short_class": "RecyclerView",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,1646][822,1762]",
+      "center": [
+        411,
+        1704
+      ],
+      "size": [
+        822,
+        116
+      ],
+      "suggested_selector": "d(className=\"androidx.recyclerview.widget.RecyclerView\")",
+      "xpath": ""
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Thư viện",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[32,1646][148,1762]",
+      "center": [
+        90,
+        1704
+      ],
+      "size": [
+        116,
+        116
+      ],
+      "suggested_selector": "d(description=\"Thư viện\")",
+      "xpath": "//*[@content-desc=\"Thư viện\"]"
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Ảnh GIF",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[169,1646][285,1762]",
+      "center": [
+        227,
+        1704
+      ],
+      "size": [
+        116,
+        116
+      ],
+      "suggested_selector": "d(description=\"Ảnh GIF\")",
+      "xpath": "//*[@content-desc=\"Ảnh GIF\"]"
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Cột mốc",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[306,1646][422,1762]",
+      "center": [
+        364,
+        1704
+      ],
+      "size": [
+        116,
+        116
+      ],
+      "suggested_selector": "d(description=\"Cột mốc\")",
+      "xpath": "//*[@content-desc=\"Cột mốc\"]"
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "",
+      "content_desc": "Trực tiếp",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[443,1646][559,1762]",
+      "center": [
+        501,
+        1704
+      ],
+      "size": [
+        116,
+        116
+      ],
+      "suggested_selector": "d(description=\"Trực tiếp\")",
+      "xpath": "//*[@content-desc=\"Trực tiếp\"]"
+    },
+    {
+      "class": "android.widget.Button",
+      "short_class": "Button",
+      "resource_id": "",
+      "text": "Tiếp",
+      "content_desc": "Tiếp",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[822,1657][1048,1752]",
+      "center": [
+        935,
+        1704
+      ],
+      "size": [
+        226,
+        95
+      ],
+      "suggested_selector": "d(text=\"Tiếp\")",
+      "xpath": "//*[@text=\"Tiếp\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.android.systemui:id/navigation_bar_frame",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,1794][1080,1920]",
+      "center": [
+        540,
+        1857
+      ],
+      "size": [
+        1080,
+        126
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/navigation_bar_frame\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/navigation_bar_frame\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.android.systemui:id/navigation_inflater",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,1794][1080,1920]",
+      "center": [
+        540,
+        1857
+      ],
+      "size": [
+        1080,
+        126
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/navigation_inflater\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/navigation_inflater\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.android.systemui:id/horizontal",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[0,1794][1080,1920]",
+      "center": [
+        540,
+        1857
+      ],
+      "size": [
+        1080,
+        126
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/horizontal\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/horizontal\"]"
+    },
+    {
+      "class": "android.widget.FrameLayout",
+      "short_class": "FrameLayout",
+      "resource_id": "com.android.systemui:id/nav_buttons",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[21,1794][1059,1920]",
+      "center": [
+        540,
+        1857
+      ],
+      "size": [
+        1038,
+        126
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/nav_buttons\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/nav_buttons\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.android.systemui:id/ends_group",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[21,1794][1059,1920]",
+      "center": [
+        540,
+        1857
+      ],
+      "size": [
+        1038,
+        126
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/ends_group\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/ends_group\"]"
+    },
+    {
+      "class": "android.widget.ImageView",
+      "short_class": "ImageView",
+      "resource_id": "com.android.systemui:id/back",
+      "text": "",
+      "content_desc": "Quay lại",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[124,1794][331,1920]",
+      "center": [
+        227,
+        1857
+      ],
+      "size": [
+        207,
+        126
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/back\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/back\"]"
+    },
+    {
+      "class": "android.widget.ImageView",
+      "short_class": "ImageView",
+      "resource_id": "com.android.systemui:id/recent_apps",
+      "text": "",
+      "content_desc": "Tổng quan",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[747,1794][955,1920]",
+      "center": [
+        851,
+        1857
+      ],
+      "size": [
+        208,
+        126
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/recent_apps\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/recent_apps\"]"
+    },
+    {
+      "class": "android.widget.LinearLayout",
+      "short_class": "LinearLayout",
+      "resource_id": "com.android.systemui:id/center_group",
+      "text": "",
+      "content_desc": "",
+      "clickable": false,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[435,1794][645,1920]",
+      "center": [
+        540,
+        1857
+      ],
+      "size": [
+        210,
+        126
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/center_group\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/center_group\"]"
+    },
+    {
+      "class": "android.widget.ImageView",
+      "short_class": "ImageView",
+      "resource_id": "com.android.systemui:id/home",
+      "text": "",
+      "content_desc": "Trang chủ",
+      "clickable": true,
+      "enabled": true,
+      "checked": false,
+      "scrollable": false,
+      "bounds": "[435,1794][645,1920]",
+      "center": [
+        540,
+        1857
+      ],
+      "size": [
+        210,
+        126
+      ],
+      "suggested_selector": "d(resourceId=\"com.android.systemui:id/home\")",
+      "xpath": "//*[@resource-id=\"com.android.systemui:id/home\"]"
+    }
+  ]
+}

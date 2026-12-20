@@ -502,7 +502,7 @@ class ProxyRepository:
                     conn.commit()
                     return Proxy(**dict(row))
 
-                # 2. Otherwise atomically claim an unassigned 'available' proxy
+                # 2. Otherwise atomically claim an 'available' proxy (prefer unassigned ones first)
                 cursor.execute(
                     """
                     UPDATE proxies
@@ -510,8 +510,7 @@ class ProxyRepository:
                     WHERE id = (
                         SELECT id FROM proxies
                         WHERE status = 'available'
-                          AND (assigned_account_uid IS NULL OR assigned_account_uid = '')
-                        ORDER BY id ASC
+                        ORDER BY (assigned_account_uid IS NOT NULL AND assigned_account_uid != '') ASC, id ASC
                         LIMIT 1
                     )
                     RETURNING *;
@@ -603,17 +602,30 @@ class ProxyRepository:
     @staticmethod
     def set_status(proxy_id_or_url: str, status: str):
         """Updates proxy status ('available', 'working', 'unavailable')."""
+        clear_assignment = str(status).lower() == "available"
         with get_db_cursor() as cursor:
             if str(proxy_id_or_url).isdigit():
-                cursor.execute(
-                    "UPDATE proxies SET status = ? WHERE id = ?",
-                    (status, int(proxy_id_or_url)),
-                )
+                if clear_assignment:
+                    cursor.execute(
+                        "UPDATE proxies SET status = ?, assigned_account_uid = NULL WHERE id = ?",
+                        (status, int(proxy_id_or_url)),
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE proxies SET status = ? WHERE id = ?",
+                        (status, int(proxy_id_or_url)),
+                    )
             else:
-                cursor.execute(
-                    "UPDATE proxies SET status = ? WHERE url = ?",
-                    (status, proxy_id_or_url),
-                )
+                if clear_assignment:
+                    cursor.execute(
+                        "UPDATE proxies SET status = ?, assigned_account_uid = NULL WHERE url = ?",
+                        (status, proxy_id_or_url),
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE proxies SET status = ? WHERE url = ?",
+                        (status, proxy_id_or_url),
+                    )
 
     @staticmethod
     def update_current_proxy_http(proxy_id_or_url: Union[int, str], current_proxy_http: str):
